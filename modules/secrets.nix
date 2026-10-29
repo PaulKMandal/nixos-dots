@@ -1,4 +1,4 @@
-{ pkgs, ... }:
+{ pkgs, lib, ... }:
 
 {
   # Shared SOPS plumbing.
@@ -15,6 +15,10 @@
   sops = {
     age.keyFile = "/home/nix/.config/sops/age/keys.txt";
     defaultSopsFormat = "yaml";
+
+    # Use the explicit age identity, not automatically discovered SSH host keys.
+    # Avoid an incompatible sops-nix default referencing removed OpenSSH options.
+    gnupg.sshKeyPaths = lib.mkForce [ ];
 
     # /home is a separate filesystem. Install regular secrets through the
     # generated systemd unit so sops-nix can add RequiresMountsFor= for the

@@ -1,0 +1,28 @@
+From f3fd9f306b334e3eb246c69c9acb27d1585088d5 Mon Sep 17 00:00:00 2001
+From: OpenAI <noreply@example.com>
+Date: Sat, 4 Jul 2026 17:37:50 +0000
+Subject: [PATCH 1/2] home: install Inkscape for SVG LaTeX builds
+
+---
+ home.nix | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/home.nix b/home.nix
+index c56c5fa..3a68b6c 100644
+--- a/home.nix
++++ b/home.nix
+@@ -56,8 +56,10 @@
+       # needed for arbitrary templates/classes.
+       texlive.combined.scheme-full
+ 
+-      # PDF tooling for Doom's :tools pdf module.
++      # PDF/SVG tooling for Doom's :tools pdf module and LaTeX SVG figures.
++      # The LaTeX `svg` package shells out to `inkscape` during builds.
+       poppler-utils
++      inkscape
+    ];
+ 
+    dconf = {
+-- 
+2.47.3
+

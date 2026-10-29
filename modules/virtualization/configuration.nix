@@ -20,6 +20,7 @@
 
   virtualisation.docker = {
     enable = true;
+    package = pkgs.docker_29;
   };
 
   # Ensure the render group exists and grant host GPU render-node access to

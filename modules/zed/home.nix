@@ -45,7 +45,7 @@
 
       # TS/JS (if you want it)
       nodejs_22
-      nodePackages.typescript-language-server
+      typescript-language-server
     ];
   };
 }

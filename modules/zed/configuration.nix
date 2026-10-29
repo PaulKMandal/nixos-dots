@@ -26,8 +26,8 @@
 
     # JS/TS
     nodejs_22
-    nodePackages.typescript-language-server
-    nodePackages.prettier
+    typescript-language-server
+    prettier
   ];
 }
 

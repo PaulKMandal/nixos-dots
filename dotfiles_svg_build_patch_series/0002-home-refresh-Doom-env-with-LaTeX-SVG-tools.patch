@@ -1,0 +1,48 @@
+From 9a6d8e8b4601647ea0563c4d5ab76e0b21b18b64 Mon Sep 17 00:00:00 2001
+From: OpenAI <noreply@example.com>
+Date: Sat, 4 Jul 2026 17:38:01 +0000
+Subject: [PATCH 2/2] home: refresh Doom env with LaTeX SVG tools
+
+---
+ home.nix | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/home.nix b/home.nix
+index 3a68b6c..a7924d7 100644
+--- a/home.nix
++++ b/home.nix
+@@ -292,7 +292,8 @@
+    # Bootstrap Doom Emacs on fresh installs without making Doom itself a Nix
+    # derivation. Nix installs Emacs and Doom's external dependencies, then this
+    # activation step clones Doom and runs the first install only when missing.
+-   # Normal rebuilds skip Doom, so Doom is not rebuilt on each switch.
++   # Normal rebuilds skip Doom install, but refresh Doom's captured env so
++   # GUI Emacs can see newly added Nix tooling such as Inkscape.
+    home.activation.bootstrapDoomEmacs = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+      set -eu
+ 
+@@ -307,7 +308,11 @@
+        pkgs.gnumake
+        pkgs.cmake
+        pkgs.pkg-config
++       pkgs.texlive.combined.scheme-full
++       pkgs.poppler-utils
++       pkgs.inkscape
+      ]}:$PATH"
++     export DOOMDIR="${config.home.homeDirectory}/.config/doom"
+ 
+      doom_emacs_dir="${config.home.homeDirectory}/.config/emacs"
+      doom_bin="$doom_emacs_dir/bin/doom"
+@@ -339,6 +344,9 @@
+      else
+        echo "Doom bootstrap: Doom already installed; skipping doom install"
+      fi
++
++     echo "Doom bootstrap: refreshing Doom environment"
++     "$doom_bin" env
+    '';
+ 
+    #LibreWolf Config
+-- 
+2.47.3
+

@@ -218,10 +218,6 @@ in
 
   ];
 
-  # Enables Android udev integration for adb/fastboot non-root access.
-  # The nix user is in adbusers above.
-  programs.adb.enable = true;
-
   # Thunderbolt / USB4 dock authorization.
   services.hardware.bolt.enable = true;
 

@@ -4,7 +4,7 @@ let
     name = "framework-power";
     runtimeInputs = with pkgs; [
       brightnessctl sway swaylock systemd util-linux procps libnotify wofi
-      kitty docker libvirt tlp
+      kitty docker_29 libvirt tlp
     ];
     text = ''
       exec ${pkgs.python3}/bin/python3 -I ${./desktop.py} "$@"

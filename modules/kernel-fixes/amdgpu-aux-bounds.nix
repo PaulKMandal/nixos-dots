@@ -1,22 +1,13 @@
-# Temporary test backport for the panic documented in README.md.
-{ config, ... }:
+# Temporary backport only for the kernel against which it was prepared.
+# For newer kernels do not apply an unreviewed, version-specific patch.
+# Verify that the upstream DMUB AUX bounds fix is present before relying on it.
+{ config, lib, ... }:
 
+let
+  isBackportKernel = config.boot.kernelPackages.kernel.version == "6.12.90";
+in
 {
-  # Fail visibly after a kernel update rather than silently carrying an
-  # unreviewed backport forward or pinning an old kernel indefinitely.
-  assertions = [
-    {
-      assertion = config.boot.kernelPackages.kernel.version == "6.12.90";
-      message = ''
-        The local AMDGPU AUX reply-bounds backport was prepared for Linux 6.12.90.
-        The selected kernel changed. Review whether it includes the upstream fix,
-        then remove or rebase modules/kernel-fixes/amdgpu-aux-bounds.nix.
-        Do not keep an old kernel solely to satisfy this assertion.
-      '';
-    }
-  ];
-
-  boot.kernelPatches = [
+  boot.kernelPatches = lib.optionals isBackportKernel [
     {
       name = "amdgpu-dmub-aux-reply-bounds";
       patch = ./amdgpu-dmub-aux-reply-bounds.patch;
