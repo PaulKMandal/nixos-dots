@@ -91,12 +91,91 @@ let
         -jar "$jd_jar" "$@"
     '';
   };
+
+  # This used to be an unmanaged ~/.bin/vault-unmount executable. Keep the
+  # desktop launcher executable under Home Manager, just like other tools.
+  vaultUnmountLauncher = pkgs.writeShellApplication {
+    name = "vault-unmount";
+    runtimeInputs = with pkgs; [
+      coreutils
+      cryptsetup
+      gawk
+      gnugrep
+      util-linux
+    ];
+    text = ''
+      vault_img="$HOME/Documents/vault.img"
+      mapper_name="vault"
+      mapper_path="/dev/mapper/$mapper_name"
+      mount_root="$HOME/Vault"
+
+      if [[ ! -f "$vault_img" ]]; then
+        echo "Vault image not found: $vault_img" >&2
+        exit 1
+      fi
+
+      if [[ ! -e "$mapper_path" ]]; then
+        echo "Vault mapper is not open; nothing to unmount."
+        exit 0
+      fi
+
+      # Refuse to operate on a different volume that happens to use the
+      # name 'vault'. Never detach a loop device unrelated to vault.img.
+      mapped_loop="$(sudo cryptsetup status "$mapper_name" | awk '$1 == "device:" { print $2; exit }')"
+      if [[ -z "$mapped_loop" ]] || \
+         ! sudo losetup --list --noheadings --output NAME --associated "$vault_img" | grep -Fxq -- "$mapped_loop"; then
+        echo "Refusing to unmount: /dev/mapper/vault is not backed by $vault_img" >&2
+        exit 1
+      fi
+
+      mapper_real="$(readlink -f -- "$mapper_path")"
+      unmount_if_vault() {
+        local target="$1"
+        local mount_source
+        local mount_device
+        mount_source="$(findmnt --noheadings --raw --output SOURCE --mountpoint "$target" 2>/dev/null)" || mount_source=""
+        if [[ -z "$mount_source" ]]; then
+          echo "Not mounted: $target"
+          return 0
+        fi
+        # Btrfs sources can include a subvolume suffix, e.g.
+        # /dev/mapper/vault[/@data]. Strip that suffix before comparing.
+        mount_device="$(printf '%s
+' "$mount_source" | cut -d '[' -f 1)"
+        if [[ "$mount_device" != "$mapper_path" && "$mount_device" != "$mapper_real" ]]; then
+          echo "Refusing to unmount unrelated filesystem at $target ($mount_source)" >&2
+          return 1
+        fi
+        echo "Unmounting: $target"
+        if ! sudo umount -- "$target"; then
+          echo "Unmount failed: $target (possibly busy); vault remains open." >&2
+          return 1
+        fi
+      }
+
+      # Reverse Btrfs subvolume order. No forced or lazy unmounts.
+      unmount_if_vault "$mount_root/.scratch"
+      unmount_if_vault "$mount_root/.snapshots"
+      unmount_if_vault "$mount_root"
+
+      echo "Closing LUKS mapper: $mapper_name"
+      sudo cryptsetup close "$mapper_name"
+
+      # Detach only the loop device that backed this mapper, if still attached.
+      if sudo losetup --list --noheadings --output NAME --associated "$vault_img" | grep -Fxq -- "$mapped_loop"; then
+        echo "Detaching: $mapped_loop"
+        sudo losetup --detach "$mapped_loop"
+      fi
+      echo "Vault unmounted."
+    '';
+  };
 in
 {
    imports = [
      ./modules/zed/home.nix
      ./modules/cac/home.nix
      ./modules/power/home.nix
+     ./modules/remote-codex/home.nix
    ];
 
    home.stateVersion = "25.11";
@@ -104,7 +183,10 @@ in
 
    home.packages = with pkgs; [
       codexLauncher
+      claude-code
       jdownloader2Launcher
+      vaultUnmountLauncher
+      blueman  # GUI manager, desktop entry, and tray applet.
       kitty
       rofi
       wofi
@@ -122,6 +204,7 @@ in
       swaylock
       swaybg
       discord
+      anki
       udiskie
       polkit_gnome
       adw-gtk3
@@ -216,7 +299,7 @@ in
 
      "vault-unmount" = {
        name = "Vault Unmount";
-       exec = "${pkgs.kitty}/bin/kitty -e ${config.home.homeDirectory}/.bin/vault-unmount";
+       exec = "${pkgs.kitty}/bin/kitty -e ${vaultUnmountLauncher}/bin/vault-unmount";
        terminal = false;
        categories = [ "Utility" ];
      };
@@ -357,6 +440,13 @@ in
          export PATH="${config.home.homeDirectory}/.local/bin:${config.home.homeDirectory}/.bin:$PATH"
       '';
 
+   };
+
+   # Start the Blueman tray applet with Sway, not on every Sway reload.
+   # The sway-session.target is already enabled above for Waybar and swayidle.
+   services.blueman-applet = {
+     enable = true;
+     systemdTargets = [ "sway-session.target" ];
    };
 
    # Keep the existing ~/.config/waybar files unmanaged, but let Home Manager

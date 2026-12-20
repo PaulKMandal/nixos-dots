@@ -20,6 +20,12 @@ let
 
   chromiumDirect = wrapChromiumBrowser "chromium-direct" pkgs.chromium "chromium";
   braveDirect = wrapChromiumBrowser "brave-direct" pkgs.brave "brave";
+
+  protonPkgs = inputs.nixpkgs-protonvpn.legacyPackages.${pkgs.stdenv.hostPlatform.system};
+  protonvpnGui = protonPkgs.proton-vpn;
+  protonvpnCli = protonPkgs.proton-vpn-cli;
+  # Country the login auto-connect picks the fastest server in.
+  protonvpnCountry = "US";
 in
 {
   imports =
@@ -30,6 +36,7 @@ in
       ./modules/secrets.nix
       ./modules/wireguard.nix
       ./modules/tor/configuration.nix
+      ./modules/remote-codex/configuration.nix
       ./modules/virtualization/configuration.nix
       ./modules/cac/configuration.nix
       ./modules/power/configuration.nix
@@ -59,8 +66,68 @@ in
   # Enable networking
   networking.networkmanager.enable = true;
 
+  # WireGuard is built into NetworkManager. Keep the OpenVPN plugin available
+  # if Proton VPN falls back to OpenVPN; select WireGuard in Proton VPN itself.
+  networking.networkmanager.plugins = with pkgs; [
+    networkmanager-openvpn
+  ];
+
   # Proton VPN / WireGuard policy routing can fail with strict reverse-path filtering.
   networking.firewall.checkReversePath = "loose";
+
+  # Proton VPN auto-connect on ANY login (console/TTY, SSH, or Sway).
+  #
+  # The official CLI does the connecting, because it works without a desktop.
+  # It is a short-lived command: it hands the WireGuard connection to
+  # NetworkManager and exits, so the connection stays up afterwards.
+  # The CLI refuses to run while the GUI app is open, so this runs first and
+  # the GUI (Sway only) starts after it and simply shows the existing
+  # connection. Keep the GUI's own "Connect at app startup" OFF, otherwise it
+  # tears down and redoes this connection every time Sway starts.
+  # One-time setup: `protonvpn signin` (with the GUI closed).
+  systemd.user.services.protonvpn-autoconnect = {
+    description = "Connect Proton VPN at login";
+    wantedBy = [ "default.target" ];
+    path = [ protonvpnCli pkgs.networkmanager pkgs.gnugrep pkgs.systemd ];
+    script = ''
+      # If the GUI is already open it is in charge (the CLI cannot run beside it).
+      if busctl --user list --no-legend | grep -q '^proton\.vpn\.app\.gtk '; then
+        exit 0
+      fi
+      # Wait for a usable network; fail (and retry later) if there is none.
+      nm-online -q -t 30
+      if protonvpn status | grep -q 'Status: Connected'; then
+        echo "Proton VPN already connected."
+        exit 0
+      fi
+      protonvpn connect --country ${protonvpnCountry}
+      # The CLI can exit 0 after printing an error (e.g. not signed in), so
+      # verify, and fail so systemd retries / `systemctl --user status` shows it.
+      protonvpn status | grep -q 'Status: Connected'
+    '';
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      # Offline at login (no Wi-Fi yet, hotel portal, ...): keep retrying.
+      Restart = "on-failure";
+      RestartSec = 30;
+    };
+    unitConfig.StartLimitIntervalSec = 0;
+  };
+
+  # In Sway, also launch the GUI minimized to the tray, after the connection
+  # attempt above, and after Waybar so the tray icon has somewhere to go.
+  systemd.user.services.protonvpn-app = {
+    description = "Proton VPN app (tray)";
+    wantedBy = [ "sway-session.target" ];
+    partOf = [ "sway-session.target" ];
+    after = [ "sway-session.target" "waybar.service" "protonvpn-autoconnect.service" ];
+    serviceConfig = {
+      ExecStart = "${protonvpnGui}/bin/protonvpn-app";
+      Restart = "on-failure";
+      RestartSec = 5;
+    };
+  };
 
   # CUPS / printer support. This enables local printing, common open printer
   # drivers, driverless network discovery, IPP-over-USB, and the GTK printer UI.
@@ -123,11 +190,21 @@ in
   xdg.portal = {
      enable = true;
      wlr.enable = true;
+     # Pick the shared output from a menu instead of clicking on it, so a
+     # headless output can be chosen too. lecnotes-chooser puts the hidden
+     # lecture screen of `lecnotes present` first, in window lists as well,
+     # and passes the list through unchanged otherwise.
+     wlr.settings.screencast = {
+       chooser_type = "dmenu";
+       chooser_cmd = "${pkgs.python3}/bin/python3 /home/nix/Projects/lecture-notes/bin/lecnotes-chooser ${pkgs.wofi}/bin/wofi -d -p 'Share which output?'";
+     };
      extraPortals = [ pkgs.xdg-desktop-portal-gtk ];
   };
   
   hardware.bluetooth.enable = true;
   hardware.bluetooth.powerOnBoot = true;
+  # Blueman provides graphical pairing and device management under Sway.
+  services.blueman.enable = true;
   services.pipewire = {
      enable = true;
      pulse.enable = true;
@@ -169,7 +246,8 @@ in
      usbutils   # lsusb for USB/fastboot troubleshooting
 
      networkmanagerapplet
-     protonvpn-gui
+     protonvpnGui  # GUI: protonvpn-app
+     protonvpnCli  # CLI: protonvpn signin / connect / status / disconnect
      wireguard-tools
      python3
      protonmail-bridge

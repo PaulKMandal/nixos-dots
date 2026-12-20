@@ -9,6 +9,9 @@
       sops-nix.url = "github:Mic92/sops-nix";
       sops-nix.inputs.nixpkgs.follows = "nixpkgs";
       nixpkgs-signal.url = "github:NixOS/nixpkgs/nixos-unstable";
+      nixpkgs-protonvpn.url = "github:NixOS/nixpkgs/nixos-unstable";
+      # nixos-26.05 is pinned at claude-code 2.1.223; Remote Control needs >= 2.1.228.
+      nixpkgs-claude.url = "github:NixOS/nixpkgs/nixos-unstable";
    };
 
    outputs = { self, nixpkgs, home-manager, nur, sops-nix, ...}@inputs:
@@ -27,6 +30,12 @@
                    (final: prev: {
                      waterfox = final.callPackage ./pkgs/waterfox-bin { };
                      ykfde-open = final.callPackage ./pkgs/ykfde-open { };
+                     # legacyPackages ignores nixpkgs.config, and claude-code is unfree,
+                     # so import the input directly with allowUnfree set.
+                     claude-code = (import inputs.nixpkgs-claude {
+                       inherit (prev.stdenv.hostPlatform) system;
+                       config.allowUnfree = true;
+                     }).claude-code;
                    })
                  ];
                })

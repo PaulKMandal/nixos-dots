@@ -19,6 +19,9 @@
     # Use the explicit age identity, not automatically discovered SSH host keys.
     # Avoid an incompatible sops-nix default referencing removed OpenSSH options.
     gnupg.sshKeyPaths = lib.mkForce [ ];
+    # sops-nix would otherwise add the OpenSSH host key as an age identity
+    # once sshd is enabled (modules/remote-codex).
+    age.sshKeyPaths = lib.mkForce [ ];
 
     # /home is a separate filesystem. Install regular secrets through the
     # generated systemd unit so sops-nix can add RequiresMountsFor= for the
