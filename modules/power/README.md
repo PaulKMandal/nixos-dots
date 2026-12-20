@@ -43,6 +43,7 @@ The Python tests also run as a build dependency. A successful generation provide
 | Brightness down again at 0% | Powers off currently lit displays, including attached displays, without suspending the computer or moving workspaces. Also turns off supported keyboard backlighting. |
 | Brightness up after manual screen-off | Sets the internal panel to 1% before turning the saved displays back on. Further presses increase brightness normally. |
 | Mouse movement / ordinary keys after manual screen-off | Do not intentionally wake the displays through the idle controller. |
+| Menu "Screen off until mouse / key input" | Turns the displays off like manual screen-off, but the next mouse movement or key press (after ~1 s of stillness) turns them back on at the previous brightness. Brightness-up / Super+Ctrl+O also wake it; Super+Shift+O converts it to a normal manual screen-off. |
 | Left-click existing power icon | Toggles the charge limit between 80% and 100%. |
 | Right-click power icon | Opens charging, power-policy, display, idle, sleep, and diagnostics controls. |
 | Middle-click power icon | Locks the screen. |

@@ -1,7 +1,8 @@
 """Sway/Waybar power controls. Hardware actions are delegated to root.py.
 
 Manual darkness is NOT idle DPMS: only an explicit screen-on / brightness-up
-clears it. All display mutations share a lock, including the AC/BAT watcher.
+clears it.  The menu's "soft" screen-off is the exception: it also wakes on the
+next mouse movement / key press via a one-shot swayidle watcher. All display mutations share a lock, including the AC/BAT watcher.
 """
 import contextlib
 import fcntl
@@ -9,6 +10,10 @@ import html
 import json
 import os
 from pathlib import Path
+import shlex
+import signal
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -23,6 +28,9 @@ PROFILE_STATUS = Path('/run/framework-power/profile.json')
 STEPS = [0, 1, 2, 3, 5] + list(range(10, 101, 5))
 RESUME_RETRY_DELAY = 0.75
 RESUME_POLICY_GUARD = 8.0
+WAKE_UNIT = 'framework-screen-wake'
+LOCK_CONFIRM_TIMEOUT = 15
+LOCK_ATTEMPTS = 2
 
 
 class NoBacklight(RuntimeError):
@@ -161,6 +169,131 @@ def screen_off(data):
     output_power(names, False)
 
 
+def start_input_wake():
+    """Run a transient watcher that wakes the screen on the next user input.
+
+    The 1 s idle timeout lets the menu keypress/click settle first, so the
+    selection itself does not immediately wake the screen.  The watcher is
+    not swayidle: swayidle's idle timers are suppressed by idle inhibitors
+    (e.g. a browser tab with media), so its resume hook would never fire.
+    """
+    # Blocking stop: a --no-block stop leaves the old unit loaded while it
+    # deactivates, and systemd-run then refuses to reuse the unit name.  Safe
+    # here because this never runs inside the wake unit itself.
+    stop_input_wake(block=True)
+    env = [f'--setenv={k}={os.environ[k]}'
+           for k in ('PATH', 'SWAYSOCK', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR')
+           if k in os.environ]
+    run(['systemd-run', '--user', '--collect', '--quiet', '--unit=' + WAKE_UNIT, *env,
+         sys.executable, '-I', os.path.abspath(__file__), 'input-wake-watch'])
+
+
+class Wayland:
+    """Just enough of the Wayland wire protocol for ext-idle-notify-v1."""
+
+    def __init__(self):
+        name = os.environ.get('WAYLAND_DISPLAY', 'wayland-0')
+        path = name if name.startswith('/') else os.path.join(os.environ['XDG_RUNTIME_DIR'], name)
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.connect(path)
+        self.buffer = b''
+        self.next_id = 2
+
+    def new_id(self):
+        self.next_id += 1
+        return self.next_id - 1
+
+    @staticmethod
+    def string(text):
+        raw = text.encode() + b'\0'
+        return struct.pack('<I', len(raw)) + raw + b'\0' * (-len(raw) % 4)
+
+    def send(self, obj, opcode, payload=b''):
+        self.sock.sendall(struct.pack('<II', obj, (8 + len(payload)) << 16 | opcode) + payload)
+
+    def events(self):
+        while True:
+            while len(self.buffer) >= 8:
+                obj, word = struct.unpack_from('<II', self.buffer)
+                size = word >> 16
+                if size < 8:
+                    raise RuntimeError('Malformed Wayland message.')
+                if len(self.buffer) < size:
+                    break
+                payload, self.buffer = self.buffer[8:size], self.buffer[size:]
+                if obj == 1 and word & 0xffff == 0:  # wl_display.error
+                    raise RuntimeError('Wayland protocol error: ' + payload[16:].split(b'\0')[0].decode())
+                yield obj, word & 0xffff, payload
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise RuntimeError('Wayland compositor connection closed.')
+            self.buffer += chunk
+
+    def globals(self):
+        registry, callback = self.new_id(), self.new_id()
+        self.send(1, 1, struct.pack('<I', registry))  # wl_display.get_registry
+        self.send(1, 0, struct.pack('<I', callback))  # wl_display.sync
+        found = {}
+        for obj, opcode, payload in self.events():
+            if obj == registry and opcode == 0:  # wl_registry.global
+                name, length = struct.unpack_from('<II', payload)
+                interface = payload[8:8 + length - 1].decode()
+                version, = struct.unpack_from('<I', payload, 8 + length + (-length % 4))
+                found.setdefault(interface, (name, version))
+            elif obj == callback:
+                return registry, found
+
+    def bind(self, registry, found, interface, version):
+        name, available = found[interface]
+        version = min(version, available)
+        oid = self.new_id()
+        self.send(registry, 0, struct.pack('<I', name) + self.string(interface) +
+                  struct.pack('<II', version, oid))  # wl_registry.bind
+        return oid, version
+
+
+def input_wake_watch(timeout_ms=1000):
+    """Wait for timeout_ms without input, then for any input; then soft-wake.
+
+    Uses ext-idle-notify-v1 v2 get_input_idle_notification, which ignores
+    idle inhibitors.  On any failure, wake rather than leave the user with a
+    dark screen that input cannot wake.
+    """
+    wl = None
+    try:
+        wl = Wayland()
+        registry, found = wl.globals()
+        if 'ext_idle_notifier_v1' not in found or 'wl_seat' not in found:
+            raise RuntimeError('Compositor lacks ext-idle-notify-v1.')
+        seat, _ = wl.bind(registry, found, 'wl_seat', 1)
+        notifier, version = wl.bind(registry, found, 'ext_idle_notifier_v1', 2)
+        notification = wl.new_id()
+        # get_input_idle_notification (v2, ignores inhibitors); else v1 fallback.
+        wl.send(notifier, 2 if version >= 2 else 1,
+                struct.pack('<III', notification, timeout_ms, seat))
+        idled = False
+        for obj, opcode, _ in wl.events():
+            if obj == notification and opcode == 0:
+                idled = True
+            elif obj == notification and opcode == 1 and idled:
+                break
+    except (OSError, KeyError, RuntimeError, struct.error) as error:
+        print(f'framework-power: input wake watcher failed: {error}', file=sys.stderr)
+    finally:
+        if wl:
+            wl.sock.close()
+    # wake() stops this very unit; don't let its SIGTERM interrupt the state
+    # write, which would leave stale "dark" flags with the displays lit.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    display('soft-wake')
+
+
+def stop_input_wake(block=False):
+    # Default --no-block: the wake may be running inside the unit being stopped.
+    run(['systemctl', '--user', *([] if block else ['--no-block']), 'stop',
+         WAKE_UNIT + '.service'], check=False)
+
+
 def wake(data, low=False):
     # Set brightness BEFORE DPMS-on to avoid a bright flash in a dark room.
     if low:
@@ -176,6 +309,8 @@ def wake(data, low=False):
     output_power(sorted(set(names)), True)
     keyboard_restore(data, 'dark_keyboard')
     data['manual_off'] = False
+    if data.pop('soft_off', None):
+        stop_input_wake()
     data.pop('manual_outputs', None)
     data.pop('idle_outputs', None)
     data.pop('idle_brightness', None)
@@ -221,9 +356,35 @@ def resume_display(data):
 
 def display(action):
     with state() as data:
+        if action in ('screen-off', 'soft-screen-off') and data.get('manual_off') and lit_outputs():
+            # The state says "dark" but a display is visibly lit: darkness ended
+            # outside this controller or an earlier failure left stale flags.
+            # Start over rather than silently ignoring an explicit request.
+            if data.pop('soft_off', None):
+                stop_input_wake(block=True)
+            data['manual_off'] = False
+            data.pop('manual_outputs', None)
         if action == 'screen-off':
+            if data.get('soft_off'):
+                # Explicit hard screen-off supersedes an input-wakeable one.
+                data.pop('soft_off')
+                stop_input_wake()
+            elif not data.get('manual_off'):
+                screen_off(data)
+            return
+        if action == 'soft-screen-off':
             if not data.get('manual_off'):
                 screen_off(data)
+                data['soft_off'] = True
+                try:
+                    start_input_wake()
+                except (OSError, RuntimeError, subprocess.SubprocessError):
+                    wake(data)  # Never leave a dark screen that input cannot wake.
+                    raise
+            return
+        if action == 'soft-wake':
+            if data.get('soft_off'):
+                wake(data)
             return
         if action in ('up', 'screen-on') and data.get('manual_off'):
             wake(data, low=True)
@@ -390,19 +551,58 @@ def root_action(action):
         policy_tick()
 
 
+def swaylock_pids():
+    result = run(['pgrep', '-u', str(os.getuid()), '-x', 'swaylock'], check=False)
+    return [int(pid) for pid in result.stdout.split() if pid.isdecimal()]
+
+
+def abandon_lock():
+    """Kill every swaylock, including a daemonized child subprocess cannot reach.
+
+    swaylock -f forks: the parent waits on a pipe until the child reports that the
+    compositor confirmed the lock.  subprocess's own timeout kills only that parent,
+    so a child that never confirms survives -- and the compositor has already blanked
+    the screen awaiting a lock surface that now will never appear.  Nothing times that
+    out, no keystroke reaches anything, and the session is unrecoverable without a TTY.
+    Observed 2026-12-19: a lock wedged at 23:18 left a black screen until 08:47.
+    """
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        if not swaylock_pids():
+            return True
+        for pid in swaylock_pids():
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, sig)
+        time.sleep(0.5)
+    return not swaylock_pids()
+
+
 def lock_screen():
     # A separate lock prevents concurrent before-sleep / idle / manual lock races.
     RUNTIME.mkdir(parents=True, exist_ok=True, mode=0o700)
     with (RUNTIME / 'screen-lock.lock').open('a') as guard:
         fcntl.flock(guard, fcntl.LOCK_EX)
-        if run(['pgrep', '-u', str(os.getuid()), '-x', 'swaylock'], check=False).returncode:
-            # Do not capture pipes inherited by the daemonized lock process.
-            # -f returns only after the compositor confirms the lock.
-            result = subprocess.run(['swaylock', '-f', '--color', '000000'],
-                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.DEVNULL, timeout=15)
-            if result.returncode:
-                raise RuntimeError('swaylock failed; refusing to initiate sleep.')
+        if swaylock_pids():
+            return
+        failure = 'swaylock did not start'
+        for _ in range(LOCK_ATTEMPTS):
+            try:
+                # Do not capture pipes inherited by the daemonized lock process.
+                # -f returns only after the compositor confirms the lock.
+                result = subprocess.run(['swaylock', '-f', '--color', '000000'],
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL,
+                                        timeout=LOCK_CONFIRM_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                failure = f'swaylock did not confirm the lock within {LOCK_CONFIRM_TIMEOUT}s'
+            else:
+                if not result.returncode:
+                    return
+                failure = f'swaylock exited {result.returncode}'
+            # Leaving an unconfirmed lock in place costs the whole session, so clear
+            # it before retrying or giving up.  An unlocked screen is recoverable by
+            # the user; a blanked compositor with no lock surface is not.
+            abandon_lock()
+        raise RuntimeError(f'{failure}; screen left unlocked.')
 
 
 def idle_lock():
@@ -479,7 +679,7 @@ def menu():
         'Power policy: automatic AC / battery': lambda: root_action('profile-auto'),
         'Power policy: force battery-saving settings': lambda: root_action('profile-battery'),
         'Power policy: force AC settings (boost allowed)': lambda: root_action('profile-ac'),
-        'Screen off; keep applications running': lambda: display('screen-off'),
+        'Screen off until mouse / key input; keep applications running': lambda: display('soft-screen-off'),
         'Screen on': lambda: display('screen-on'),
         idle: toggle_idle,
         'Lock screen': lock_screen,
@@ -557,7 +757,8 @@ def watch():
 
 def main(argv):
     action = argv[0] if argv else 'menu'
-    if action in ('up', 'down', 'screen-off', 'screen-on', 'idle-dim', 'idle-off', 'idle-resume', 'after-resume'):
+    if action in ('up', 'down', 'screen-off', 'soft-screen-off', 'soft-wake', 'screen-on',
+                  'idle-dim', 'idle-off', 'idle-resume', 'after-resume'):
         display(action)
     elif action.startswith(('charge-', 'profile-')):
         allowed = {'charge-toggle', 'charge-80', 'charge-100', 'charge-status',
@@ -581,10 +782,12 @@ def main(argv):
         sleep_now(action)
     elif action == 'idle-toggle':
         toggle_idle()
+    elif action == 'input-wake-watch':
+        input_wake_watch()
     elif action == 'doctor':
         doctor()
     else:
-        raise RuntimeError('Usage: framework-power [menu|doctor|up|down|screen-off|screen-on|'
+        raise RuntimeError('Usage: framework-power [menu|doctor|up|down|screen-off|soft-screen-off|screen-on|'
                            'charge-toggle|charge-80|charge-100|profile-auto|profile-ac|'
                            'profile-battery|sleep|suspend|hibernate|idle-toggle]')
 

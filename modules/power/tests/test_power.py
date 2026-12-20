@@ -139,6 +139,181 @@ class DisplayTests(TemporaryTest):
         self.assertFalse(self.monitors[0]['power'])
         self.assertFalse(self.monitors[1]['power'])
 
+    def wake_units(self, verb):
+        if verb == 'start':
+            return [a for a in self.commands if a[0] == 'systemd-run']
+        return [a for a in self.commands if a[0] == 'systemctl' and 'stop' in a]
+
+    def test_menu_soft_off_wakes_on_input_at_previous_brightness(self):
+        self.d.display('soft-screen-off')
+        self.assertTrue(self.saved()['manual_off'])
+        self.assertTrue(self.saved()['soft_off'])
+        self.assertFalse(self.monitors[0]['power'])
+        self.assertFalse(self.monitors[1]['power'])
+        [start] = self.wake_units('start')
+        # Not swayidle: its timers never fire while an idle inhibitor is active.
+        self.assertNotIn('swayidle', start)
+        self.assertEqual(start[-1], 'input-wake-watch')
+        # Idle events from the main swayidle still must not wake it.
+        for action in ('idle-resume', 'idle-dim', 'idle-off', 'down'):
+            self.d.display(action)
+        self.assertFalse(self.monitors[0]['power'])
+        self.commands.clear()
+        self.d.display('soft-wake')
+        self.assertTrue(self.monitors[0]['power'])
+        self.assertTrue(self.monitors[1]['power'])
+        self.assertEqual(self.current(), 700)
+        self.assertEqual((self.keyboard / 'brightness').read_text(), '50')
+        self.assertFalse(self.saved()['manual_off'])
+        self.assertNotIn('soft_off', self.saved())
+        self.assertEqual(len(self.wake_units('stop')), 1)
+
+    def test_soft_wake_does_not_wake_hard_screen_off(self):
+        self.d.display('screen-off')
+        self.d.display('soft-wake')
+        self.assertFalse(self.monitors[0]['power'])
+        self.assertTrue(self.saved()['manual_off'])
+
+    def test_hard_screen_off_supersedes_soft_off(self):
+        self.d.display('soft-screen-off')
+        self.d.display('screen-off')
+        self.assertEqual(len(self.wake_units('stop')), 2)
+        self.d.display('soft-wake')
+        self.assertFalse(self.monitors[0]['power'])
+
+    def test_brightness_up_during_soft_off_stops_watcher(self):
+        self.d.display('soft-screen-off')
+        self.d.display('up')
+        self.assertTrue(self.monitors[0]['power'])
+        self.assertEqual(self.current(), 10)
+        self.assertNotIn('soft_off', self.saved())
+        self.assertEqual(len(self.wake_units('stop')), 2)
+
+    def test_soft_off_stays_awake_if_watcher_cannot_start(self):
+        original = self.fake_run
+        def failing(argv, **kwargs):
+            if argv[0] == 'systemd-run':
+                raise RuntimeError('no user manager')
+            return original(argv, **kwargs)
+        self.run.side_effect = failing
+        with self.assertRaisesRegex(RuntimeError, 'no user manager'):
+            self.d.display('soft-screen-off')
+        self.assertTrue(self.monitors[0]['power'])
+        self.assertFalse(self.saved()['manual_off'])
+
+    def test_soft_off_restart_waits_for_previous_watcher_to_stop(self):
+        # A --no-block stop lets systemd-run race the deactivating unit and
+        # fail with "Unit ... was already loaded".
+        self.d.display('soft-screen-off')
+        starts = [i for i, a in enumerate(self.commands) if a[0] == 'systemd-run']
+        stops = [i for i, a in enumerate(self.commands) if a[0] == 'systemctl' and 'stop' in a]
+        before = [self.commands[i] for i in stops if i < starts[0]]
+        self.assertTrue(before)
+        self.assertNotIn('--no-block', before[-1])
+
+    def test_soft_wake_inside_watcher_does_not_block_on_itself(self):
+        self.d.display('soft-screen-off')
+        self.commands.clear()
+        self.d.display('soft-wake')
+        [stop] = self.wake_units('stop')
+        self.assertIn('--no-block', stop)
+
+    def test_stale_dark_state_with_lit_displays_does_not_ignore_screen_off(self):
+        for action in ('soft-screen-off', 'screen-off'):
+            with self.subTest(action=action):
+                self.d.display('soft-screen-off')
+                # Displays come back on behind the controller's back.
+                for monitor in self.monitors[:2]:
+                    monitor['power'] = True
+                self.assertTrue(self.saved()['manual_off'])
+                self.d.display(action)
+                self.assertFalse(self.monitors[0]['power'])
+                self.assertFalse(self.monitors[1]['power'])
+                self.assertTrue(self.saved()['manual_off'])
+                self.assertEqual(bool(self.saved().get('soft_off')), action == 'soft-screen-off')
+                # The original keyboard level survives the reset.
+                self.d.display('screen-on')
+                self.assertEqual((self.keyboard / 'brightness').read_text(), '50')
+
+    def fake_compositor(self, idle_version=2):
+        """Minimal Wayland server: registry, sync, then idled + resumed."""
+        import socket, struct, threading
+        path = str(self.base / 'wayland-test')
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(path)
+        server.listen(1)
+        self.addCleanup(server.close)
+        requests = []
+
+        def string(text):
+            raw = text.encode() + b'\0'
+            return struct.pack('<I', len(raw)) + raw + b'\0' * (-len(raw) % 4)
+
+        def msg(obj, opcode, payload=b''):
+            return struct.pack('<II', obj, (8 + len(payload)) << 16 | opcode) + payload
+
+        def serve():
+            conn, _ = server.accept()
+            with conn:
+                buffer = b''
+                while True:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        return
+                    buffer += chunk
+                    while len(buffer) >= 8:
+                        obj, word = struct.unpack_from('<II', buffer)
+                        size = word >> 16
+                        if len(buffer) < size:
+                            break
+                        payload, buffer = buffer[8:size], buffer[size:]
+                        opcode = word & 0xffff
+                        requests.append((obj, opcode, payload))
+                        if obj == 1 and opcode == 1:  # get_registry
+                            self.registry, = struct.unpack('<I', payload)
+                        elif obj == 1 and opcode == 0:  # sync
+                            callback, = struct.unpack('<I', payload)
+                            conn.sendall(
+                                msg(self.registry, 0, struct.pack('<I', 7) + string('wl_seat') + struct.pack('<I', 9)) +
+                                msg(self.registry, 0, struct.pack('<I', 10) + string('ext_idle_notifier_v1') +
+                                    struct.pack('<I', idle_version)) +
+                                msg(callback, 0, struct.pack('<I', 0)))
+                        elif obj not in (1, self.registry) and opcode in (1, 2):
+                            notification, timeout, _ = struct.unpack('<III', payload)
+                            self.idle_request = (opcode, timeout)
+                            # resumed before idled must be ignored (menu click settling).
+                            conn.sendall(msg(notification, 1) + msg(notification, 0) + msg(notification, 1))
+
+        threading.Thread(target=serve, daemon=True).start()
+        return path
+
+    def test_input_wake_watch_ignores_inhibitors_and_soft_wakes(self):
+        self.d.display('soft-screen-off')
+        path = self.fake_compositor()
+        with mock.patch.dict(os.environ, {'WAYLAND_DISPLAY': path}):
+            self.d.input_wake_watch()
+        # Opcode 2 = get_input_idle_notification, which ignores idle inhibitors.
+        self.assertEqual(self.idle_request, (2, 1000))
+        self.assertTrue(self.monitors[0]['power'])
+        self.assertFalse(self.saved()['manual_off'])
+        self.assertNotIn('soft_off', self.saved())
+
+    def test_input_wake_watch_falls_back_to_v1(self):
+        self.d.display('soft-screen-off')
+        path = self.fake_compositor(idle_version=1)
+        with mock.patch.dict(os.environ, {'WAYLAND_DISPLAY': path}):
+            self.d.input_wake_watch()
+        self.assertEqual(self.idle_request, (1, 1000))
+        self.assertTrue(self.monitors[0]['power'])
+
+    def test_input_wake_watch_failure_never_leaves_screen_dark(self):
+        self.d.display('soft-screen-off')
+        with mock.patch.dict(os.environ, {'WAYLAND_DISPLAY': str(self.base / 'missing')}), \
+                mock.patch('sys.stderr'):
+            self.d.input_wake_watch()
+        self.assertTrue(self.monitors[0]['power'])
+        self.assertFalse(self.saved()['manual_off'])
+
     def test_after_resume_reblanks_manual_dark(self):
         self.d.display('screen-off')
         self.monitors[0]['power'] = True

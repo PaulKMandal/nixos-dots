@@ -3,7 +3,7 @@ let
   power = pkgs.writeShellApplication {
     name = "framework-power";
     runtimeInputs = with pkgs; [
-      brightnessctl sway swaylock systemd util-linux procps libnotify wofi
+      brightnessctl sway swayidle swaylock systemd util-linux procps libnotify wofi
       kitty docker_29 libvirt tlp
     ];
     text = ''
