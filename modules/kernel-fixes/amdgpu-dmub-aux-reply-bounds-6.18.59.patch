@@ -1,0 +1,33 @@
+Subject: [LOCAL BACKPORT] drm/amd/display: bound DMUB AUX replies on Linux 6.18.59
+
+Experimental local adaptation of AMD's DMUB AUX length-clamping patch.
+Generated from the Nix store's exact Linux 6.18.59 source archive.
+Not validated on target hardware; keep a known-working boot generation.
+
+--- a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.c
++++ b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.c
+@@ -13478,12 +13478,18 @@
+ 		payload->reply[0] = (adev->dm.dmub_notify->aux_reply.command >> 4) & 0xF;
+ 
+ 	/*write req may receive a byte indicating partially written number as well*/
+-	if (p_notify->aux_reply.length)
+-		memcpy(payload->data, p_notify->aux_reply.data,
+-				p_notify->aux_reply.length);
+-
+-	/* success */
+-	ret = p_notify->aux_reply.length;
++	if (p_notify->aux_reply.length && payload->data) {
++		/* Bound the reply to the DMUB scratch buffer. */
++		ret = min_t(uint32_t, p_notify->aux_reply.length,
++			    sizeof(p_notify->aux_reply.data));
++		/* A write-status-update reply can arrive with payload->length == 0. */
++		if (!payload->write_status_update)
++			ret = min_t(int, ret, payload->length);
++		memcpy(payload->data, p_notify->aux_reply.data, ret);
++	} else {
++		/* success */
++		ret = p_notify->aux_reply.length;
++	}
+ 	*operation_result = p_notify->result;
+ out:
+ 	reinit_completion(&adev->dm.dmub_aux_transfer_done);
