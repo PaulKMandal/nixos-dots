@@ -12,6 +12,8 @@
       nixpkgs-protonvpn.url = "github:NixOS/nixpkgs/nixos-unstable";
       # nixos-26.05 is pinned at claude-code 2.1.223; Remote Control needs >= 2.1.228.
       nixpkgs-claude.url = "github:NixOS/nixpkgs/nixos-unstable";
+      # anki 26.11 on newer unstable fails to build; pin the last rev that worked.
+      nixpkgs-anki.url = "github:NixOS/nixpkgs/c555305170f8bdcc9d420912c04cdf3d6d61d08c";
    };
 
    outputs = { self, nixpkgs, home-manager, nur, sops-nix, ...}@inputs:
@@ -40,6 +42,9 @@
                      # from one input so their versions always match.
                      inherit (inputs.nixpkgs-claude.legacyPackages.${prev.stdenv.hostPlatform.system})
                        opencode opencode-desktop;
+                     # anki on nixos-26.05 fails to build (uv tries to reach the
+                     # network) and Hydra has no cached build; unstable's is cached.
+                     anki = inputs.nixpkgs-anki.legacyPackages.${prev.stdenv.hostPlatform.system}.anki;
                    })
                  ];
                })
