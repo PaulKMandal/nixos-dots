@@ -36,6 +36,10 @@
                        inherit (prev.stdenv.hostPlatform) system;
                        config.allowUnfree = true;
                      }).claude-code;
+                     # nixos-26.05 is stuck on opencode 1.x. Take the CLI and desktop app
+                     # from one input so their versions always match.
+                     inherit (inputs.nixpkgs-claude.legacyPackages.${prev.stdenv.hostPlatform.system})
+                       opencode opencode-desktop;
                    })
                  ];
                })

@@ -176,6 +176,7 @@ in
      ./modules/cac/home.nix
      ./modules/power/home.nix
      ./modules/remote-codex/home.nix
+     ./modules/opencode/home.nix
    ];
 
    home.stateVersion = "25.11";
