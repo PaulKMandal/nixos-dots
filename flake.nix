@@ -42,6 +42,9 @@
                      # from one input so their versions always match.
                      inherit (inputs.nixpkgs-claude.legacyPackages.${prev.stdenv.hostPlatform.system})
                        opencode opencode-desktop;
+                     # 26.05 has a much older build.
+                     inherit (inputs.nixpkgs-claude.legacyPackages.${prev.stdenv.hostPlatform.system})
+                       stable-diffusion-cpp-vulkan;
                      # anki on nixos-26.05 fails to build (uv tries to reach the
                      # network) and Hydra has no cached build; unstable's is cached.
                      anki = inputs.nixpkgs-anki.legacyPackages.${prev.stdenv.hostPlatform.system}.anki;

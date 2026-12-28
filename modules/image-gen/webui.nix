@@ -1,0 +1,37 @@
+# nixpkgs builds sd-server without its web UI. Build that one HTML file here and
+# pass it with --serve-html-path. `rev` is the examples/server/frontend submodule
+# commit of the packaged stable-diffusion.cpp tag; update both together.
+{ lib, stdenvNoCC, fetchFromGitHub, nodejs, pnpm, fetchPnpmDeps, pnpmConfigHook }:
+stdenvNoCC.mkDerivation (finalAttrs: {
+  pname = "sdcpp-webui";
+  version = "1203-da1c031";
+
+  src = fetchFromGitHub {
+    owner = "leejet";
+    repo = "sdcpp-webui";
+    rev = "0c27f95a38c89bb601d6b1f0d70717a63c48a71e";
+    hash = "sha256-9DJZtktueVu+mU31rgzz3kq2f6N6yJi2glSCeJQWE24=";
+  };
+
+  pnpmDeps = fetchPnpmDeps {
+    inherit (finalAttrs) pname version src;
+    fetcherVersion = 3;
+    hash = "sha256-w/qCY6x4AKyyz/w0VDOM1r2YUIsmsVpCTMxJzdL4rcU=";
+  };
+
+  nativeBuildInputs = [ nodejs pnpm pnpmConfigHook ];
+
+  buildPhase = ''
+    runHook preBuild
+    pnpm run build
+    runHook postBuild
+  '';
+
+  installPhase = ''
+    runHook preInstall
+    install -Dm644 dist/index.html $out/index.html
+    runHook postInstall
+  '';
+
+  meta.license = lib.licenses.mit;
+})

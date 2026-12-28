@@ -177,6 +177,7 @@ in
      ./modules/power/home.nix
      ./modules/remote-codex/home.nix
      ./modules/opencode/home.nix
+     ./modules/image-gen/home.nix
    ];
 
    home.stateVersion = "25.11";
