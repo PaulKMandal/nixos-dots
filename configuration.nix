@@ -41,6 +41,7 @@ in
       ./modules/cac/configuration.nix
       ./modules/power/configuration.nix
       ./modules/zed/configuration.nix
+      ./modules/local-ai/configuration.nix
       #./modules/syncthing/configuration.nix #Currently borked
       ./options.nix
     ];
@@ -55,8 +56,8 @@ in
     "modprobe.blacklist=nouveau"
     "nouveau.modeset=0"
     # Radeon 890M (gfx1150): long ROCm jobs can wedge the MES scheduler and force
-    # full GPU resets (seen 2026-12-28, kernel 6.18.59). Commonly reported
-    # workaround; remove once a kernel/firmware update fixes it.
+    # full GPU resets (seen 2026-12-28, kernel 6.18.59). Commonly
+    # suggested, but a second hang happened with it active.
     "amdgpu.cwsr_enable=0"
   ];
 
