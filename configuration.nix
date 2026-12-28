@@ -54,6 +54,10 @@ in
   boot.kernelParams = [
     "modprobe.blacklist=nouveau"
     "nouveau.modeset=0"
+    # Radeon 890M (gfx1150): long ROCm jobs can wedge the MES scheduler and force
+    # full GPU resets (seen 2026-12-28, kernel 6.18.59). Commonly reported
+    # workaround; remove once a kernel/firmware update fixes it.
+    "amdgpu.cwsr_enable=0"
   ];
 
   networking.hostName = "nixos"; # Define your hostname.
