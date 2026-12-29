@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """OpenAI-style server around SenseNova-U1.6-ROCm's U16 class (kept loaded).
 
-Chat models, one loaded model behind all four:
+Chat models, one loaded model behind all of them:
+  sensenova-chat      ordinary chat that can see images
+  sensenova-chat-abl  the same with most refusals removed
   sensenova-draw      text -> image
   sensenova-edit      edits the attached image, or the last one it made in this chat
   sensenova-ask       answers a question about that image
   sensenova-tutorial  illustrated text (slow: about 0.4 s per token)
-Prompts may end with --size 768x512 and/or --seed 7.
+Prompts may end with --size 768x512 and/or --seed 7. <lora:name:0.8> anywhere uses a
+LoRA for that message; --loras lists them.
 Also: /v1/images/generations and /v1/images/edits.
 """
 import base64, email.parser, email.policy, io, json, os, queue, random, re, sys, threading, time, uuid
@@ -16,7 +19,7 @@ from pathlib import Path
 from PIL import Image, ImageOps
 
 OUT = Path(os.environ.get("U16_OUT", "/images"))
-MODES = ("draw", "edit", "ask", "tutorial")
+MODES = ("chat", "chat-abl", "draw", "edit", "ask", "tutorial")
 LOCK = threading.Lock()  # U16 keeps per-request state
 U = None
 
@@ -33,8 +36,8 @@ def png(img):
     return b.getvalue()
 
 
-def save(img):
-    name = f"sensenova-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
+def save(img, prefix="sensenova"):
+    name = f"{prefix}-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
     (OUT / f"{name}.png").write_bytes(png(img))
     return name
 
@@ -62,6 +65,53 @@ def options(prompt):
     return prompt.strip(), size, random.randrange(2**31) if seed is None else seed
 
 
+LORA_TAG = r"<lora:([^:>]+)(?::([^>]*))?>"
+
+
+def lora_help(known, folder):
+    if not known:
+        return f"No LoRAs are installed for this model. Put .safetensors files in {folder}"
+    return "LoRAs for this model:\n\n" + "\n".join(f"- `<lora:{n}:0.8>`" for n in sorted(known)) + f"\n\nFolder: {folder}"
+
+
+def asks_for_loras(text):
+    return re.fullmatch(r"\s*(--|/)?loras?\s*", text)
+
+
+def take_loras(prompt, known, folder):
+    """Splits <lora:name:strength> tags off the prompt; known maps names to paths."""
+    out = []
+    for name, strength in re.findall(LORA_TAG, prompt):
+        want = name.strip().lower().removesuffix(".safetensors")
+        hits = [n for n in known if n.lower() == want] or [n for n in known if want in n.lower()]
+        if len(hits) != 1:
+            raise ValueError(f"{'more than one' if hits else 'no'} LoRA matches \"{name}\".\n\n{lora_help(known, folder)}\n")
+        try:
+            out.append((known[hits[0]], float(strength or 1)))
+        except ValueError:
+            raise ValueError(f"the strength in <lora:{name}:{strength}> must be a number such as 0.8") from None
+    return re.sub(r"\s*" + LORA_TAG, "", prompt).strip(), out
+
+
+def lora_folder(family, private):
+    return f"~/Vault/private-ai/loras/{family} or ~/LoRAs/{family}" if private else f"~/LoRAs/{family}"
+
+
+LORA_FOLDER = lora_folder("sensenova", os.path.isdir("/tmp/loras/vault"))
+
+
+def installed_loras():
+    root = Path(os.environ.get("U16_LORAS", "/tmp/loras"))
+    found = sorted(root.rglob("*.safetensors"), key=lambda p: p.is_relative_to(root / "vault"))
+    return {p.stem: str(p) for p in found}  # the vault's wins
+
+
+def split_prompt(prompt):
+    """(prompt, size, seed, LoRAs)"""
+    prompt, loras = take_loras(prompt, installed_loras(), LORA_FOLDER)
+    return *options(prompt), loras
+
+
 def parts(msg):
     c = msg.get("content") or ""
     if isinstance(c, str):
@@ -84,7 +134,7 @@ def latest_images(messages):
         if imgs:
             return imgs
         if msg.get("role") == "assistant":
-            for name in reversed(re.findall(r"sensenova-\d{8}-\d{6}-[0-9a-f]{6}", text)):
+            for name in reversed(re.findall(r"[a-z0-9-]+-\d{8}-\d{6}-[0-9a-f]{6}", text)):
                 f = OUT / f"{name}.png"
                 if f.exists():
                     return [load_image(f.read_bytes())]
@@ -101,20 +151,68 @@ def failure(e):
     return f"{type(e).__name__}: {e}"
 
 
+def converse(r, emit, stopped, abliterated):
+    """Ordinary chat: emits text as it is written, until done or stopped()."""
+    history, made = [], []
+    for msg in r["messages"]:
+        role, (text, imgs) = msg.get("role"), parts(msg)
+        if role == "assistant":  # show the model pictures made here along with the next question
+            made += latest_images([msg])
+        elif role == "user":
+            imgs, made = made + imgs, []
+        else:
+            role = "system"
+        history.append((role, re.sub(r"\s*" + LORA_TAG, "", text), imgs if role == "user" else []))
+    loras = take_loras(last_text(r["messages"]), installed_loras(), LORA_FOLDER)[1]
+    think = bool((r.get("chat_template_kwargs") or {}).get("enable_thinking"))
+    limit = r.get("max_tokens") or r.get("max_completion_tokens") or 2048
+    temperature, top_p = r.get("temperature"), r.get("top_p")
+    with LOCK:
+        if stopped():
+            return
+        U.use_loras(loras)
+        reply = U.chat(history, max_new_tokens=max(1, min(8192, int(limit))), think=think,
+                       temperature=0.7 if temperature is None else float(temperature),
+                       top_p=0.9 if top_p is None else float(top_p), abliterated=abliterated)
+        try:
+            for piece in reply:
+                emit(piece)
+                if stopped():
+                    return
+        finally:
+            reply.close()
+        if U.cut_off:
+            emit("\n\n*(Stopped at the length limit. Say \"continue\" for more.)*")
+
+
+def last_text(messages):
+    return parts(next(m for m in reversed(messages) if m.get("role") == "user"))[0]
+
+
+def housekeeping(messages, tag):
+    """Answer when Open WebUI asks for a title, tags or follow-ups, else None."""
+    text = last_text(messages)
+    if not text.lstrip().startswith("### Task:"):
+        return None
+    m = re.findall(r"^\s*USER:\s*(.+)$", text, re.M)
+    return json.dumps({"title": (m[0] if m else tag)[:50], "tags": [tag], "follow_ups": [], "queries": []})
+
+
+def pictures(imgs):
+    return {"images": [{"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(png(i)).decode()}} for i in imgs]}
+
+
 def chat(mode, messages):
     """Returns (text, [PIL images])."""
-    last = next(m for m in reversed(messages) if m.get("role") == "user")
-    text = parts(last)[0]
-    if text.lstrip().startswith("### Task:"):  # Open WebUI asking for a title, tags or follow-ups
-        m = re.findall(r"^\s*USER:\s*(.+)$", text, re.M)
-        return json.dumps({"title": (m[0] if m else "SenseNova")[:50], "tags": ["SenseNova"], "follow_ups": [], "queries": []}), []
-    prompt, size, seed = options(text)
+    text = last_text(messages)
+    prompt, size, seed, loras = split_prompt(text)
     if not prompt:
         raise ValueError("please type a prompt")
     imgs = [] if mode == "draw" else latest_images(messages)
     if mode in ("edit", "ask") and not imgs:
         raise ValueError("attach an image first")
     with LOCK:
+        U.use_loras(loras)
         if mode == "draw":
             return "", [U.t2i(prompt, size or (1024, 1024), seed=seed)[0]]
         if mode == "edit":
@@ -153,8 +251,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.chat(json.loads(body))
             if self.path == "/v1/images/generations":
                 r = json.loads(body)
-                prompt, size, seed = options(r["prompt"])
+                prompt, size, seed, loras = split_prompt(r["prompt"])
                 with LOCK:
+                    U.use_loras(loras)
                     imgs = [U.t2i(prompt, size or size_of(r.get("size")), seed=seed + i)[0]
                             for i in range(max(1, min(4, int(r.get("n") or 1))))]
             elif self.path == "/v1/images/edits":
@@ -168,8 +267,9 @@ class Handler(BaseHTTPRequestHandler):
                         fields[name] = data.decode()
                 if not files:
                     raise ValueError("no image given")
-                prompt, size, seed = options(fields["prompt"])
+                prompt, size, seed, loras = split_prompt(fields["prompt"])
                 with LOCK:
+                    U.use_loras(loras)
                     imgs = [U.edit(prompt, files, size or size_of(fields.get("size"), None), seed=seed)]
             else:
                 return self.reply({"error": {"message": "not found"}}, 404)
@@ -183,30 +283,48 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             self.reply({"error": {"message": failure(e)}}, 500)
 
-    def chat(self, r):
-        model = r.get("model", "")
-        mode = model.rpartition("-")[2]
+    def answer(self, r, put, stopped):
+        """Pass {"content": ...} and {"images": ...} pieces to put()."""
+        model, messages = r.get("model", ""), r["messages"]
+        mode = model.removeprefix("sensenova-")
         if mode not in MODES:
             raise ValueError(f"unknown model {model}")
+        if canned := housekeeping(messages, "SenseNova"):
+            return put({"content": canned})
+        if asks_for_loras(last_text(messages)):
+            return put({"content": lora_help(installed_loras(), LORA_FOLDER)})
+        if mode.startswith("chat"):
+            return converse(r, lambda t: put({"content": t}), stopped, mode == "chat-abl")
+        text, imgs = chat(mode, messages)
+        names = [save(i) for i in imgs]
+        caption = "  \n".join(f"*{n}*" for n in names)  # also lets a follow-up edit find the image
+        if imgs:
+            put(pictures(imgs))
+        put({"content": "\n\n".join(x for x in (text, caption) if x)})
+
+    def chat(self, r):
+        model = r.get("model", "")
         base = {"id": f"chatcmpl-{uuid.uuid4().hex}", "created": int(time.time()), "model": model}
-        done = queue.Queue()
+        done = queue.Queue()  # pieces from answer(), then None
+        gone = threading.Event()  # set when the reader has disconnected or pressed Stop
 
         def work():
             try:
-                text, imgs = chat(mode, r["messages"])
-                names = [save(i) for i in imgs]
-                caption = "  \n".join(f"*{n}*" for n in names)  # also lets a follow-up edit find the image
-                urls = [{"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(png(i)).decode()}} for i in imgs]
-                done.put(("\n\n".join(x for x in (text, caption) if x), urls))
+                self.answer(r, done.put, gone.is_set)
             except ValueError as e:
-                done.put((f"SenseNova: {e}.", []))
+                done.put({"content": f"Sorry: {e}."})
             except Exception as e:
-                done.put((f"SenseNova failed: {failure(e)}", []))
+                done.put({"content": f"Failed: {failure(e)}"})
+            finally:
+                done.put(None)
 
         threading.Thread(target=work, daemon=True).start()
         if not r.get("stream"):
-            text, urls = done.get()
-            msg = {"role": "assistant", "content": text, **({"images": urls} if urls else {})}
+            msg = {"role": "assistant", "content": ""}
+            for piece in iter(done.get, None):
+                msg["content"] += piece.pop("content", "")
+                piece.pop("reasoning_content", None)  # progress
+                msg.update(piece)
             return self.reply({**base, "object": "chat.completion", "choices": [{"index": 0, "message": msg, "finish_reason": "stop"}]})
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -219,20 +337,24 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(f"data: {json.dumps(o)}\n\n".encode())
             self.wfile.flush()
 
-        send({"role": "assistant", "content": ""})
-        while True:
-            try:
-                text, urls = done.get(timeout=10)
-                break
-            except queue.Empty:
-                self.wfile.write(b": working\n\n")
-                self.wfile.flush()
-        if urls:
-            send({"images": urls})
-        if text:
-            send({"content": text})
-        send({}, "stop")
-        self.wfile.write(b"data: [DONE]\n\n")
+        try:
+            send({"role": "assistant", "content": ""})
+            while True:
+                try:
+                    piece = done.get(timeout=5)
+                except queue.Empty:
+                    self.wfile.write(b": working\n\n")
+                    self.wfile.flush()
+                    continue
+                if piece is None:
+                    break
+                send(piece)
+            send({}, "stop")
+            self.wfile.write(b"data: [DONE]\n\n")
+        except OSError:
+            pass
+        finally:
+            gone.set()
 
 
 if __name__ == "__main__":

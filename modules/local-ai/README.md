@@ -11,11 +11,64 @@ browser in a bubblewrap sandbox. The rest of the disk is read-only to it, `/tmp`
 memory, and Docker, D-Bus and the journal are hidden. Not covered: the clipboard,
 screenshots, and swap (which is on the encrypted system disk).
 
-- The Image button uses Z-Image Turbo to generate and FLUX.2 klein to edit.
-- `sensenova-draw`, `-edit`, `-ask` and `-tutorial` are one model. Edit and ask use the attached
+- `orion` is TheDrummer's creative-writing fine-tune of Gemma 4 26B and can see images. About
+  23-26 tokens/s, 25 GB. It thinks before it answers. Its model page states no licence.
+- `chroma`, `chroma-hd`, `z-image` and `z-image-abl` draw what you type. `flux-klein` and
+  `flux-klein-abl` edit the attached picture, or the last one in the chat. They show
+  progress, and Stop frees the GPU after the current step. `-abl` swaps in an abliterated
+  text encoder; on ordinary prompts the results are nearly the same.
+- Chroma has no safety tuning. Flash (`chroma`) takes about 2 minutes at 512x512, 3.5 at
+  768x768 (default) and 5.5 at 1024x1024. `chroma-hd` looks better but takes about 9 minutes at
+  768x768, or up to 18 while other programs are busy. Z-Image is much faster and better at text.
+- The Image button uses Z-Image to generate and FLUX.2 klein to edit, without progress. Its
+  Stop does not cancel the drawing.
+- `sensenova-chat` is an ordinary chat that can see images, up to about 16K tokens. Replies
+  start without thinking.
+- `sensenova-chat-abl` is the same chat with most refusals removed. Switching between the two in
+  one conversation makes the next reply slower, as the history is read again.
+- `sensenova-chat`, `-chat-abl`, `-draw`, `-edit`, `-ask` and `-tutorial` are one model. Edit and ask use the attached
   image, or the last SenseNova image in the chat. Prompts may end with `--size 768x512 --seed 7`.
 - llama-swap starts models on demand and unloads what does not fit; the GB figures are in
   `package.nix`.
+
+## LoRAs
+
+1. `lora-add FILE_OR_LINK`, for example `lora-add ~/Downloads/ink.safetensors` or a Hugging Face
+   file link. It finds out which model the LoRA is for and saves it in that model's folder in
+   `~/LoRAs` (a link to `/var/tmp/qwen4/models/loras`). No restart is needed. Copying the file
+   there by hand works too, but many FLUX.2 klein LoRAs need the renaming that `lora-add` does.
+   The `-abl` models share the folder of their base model.
+2. Type its name in the prompt: `<lora:pixel-art:0.8> a castle`. 0.8 is the strength; part of
+   the name is enough if it is unique. Several can be combined. Many need a trigger word from
+   their web page.
+
+Send just `--loras` to a model to list what it can use. FLUX LoRAs must be for FLUX.2 klein 4B
+(not 9B, and not FLUX.1); Chroma ones must be for Chroma. If one does not fit, the reply says
+so. `~/LoRAs` is outside the vault, so its file names are visible when the vault is closed.
+
+`chroma-remix` redraws the attached or last picture from a description of the result:
+`--strength 0.3` stays close, 0.9 is nearly new, 0.6 is the default. It does not follow
+instructions such as "make the car red"; `flux-klein` does.
+
+## Your own models and LoRAs in the vault
+
+Only `private-ai` sees these. It creates the folders in `~/Vault/private-ai` when it starts.
+
+- LoRAs: `lora-add --private FILE_OR_LINK`, or copy into `loras/<model>`. `~/LoRAs` still works
+  as well; if both have the same name, the vault's is used.
+- Models: put a `.gguf` in `models/chat`, or a `.gguf`/`.safetensors` in `models/z-image`,
+  `models/flux-klein` or `models/chroma` (fine-tunes of those models only). After a restart of
+  `private-ai` it is in the model list as `my-<file name>`. For image input, put the chat model
+  and its `mmproj` file together in a subfolder. Chroma files with "flash" in the name use the
+  fast settings.
+
+**Disk space:** the vault is an image file on `/home`. If `/home` fills up, writes inside the
+vault fail and it can be damaged, even when the vault itself shows free space. `private-ai`
+warns below 20 GB, and `lora-add --private` refuses below 5 GB. Copying files in by hand is
+not checked.
+
+**What still shows outside the vault:** while a model runs, its file name is visible to your
+other programs in the process list. Links given to `lora-add` stay in the shell history.
 
 ## GPU hangs with SenseNova
 

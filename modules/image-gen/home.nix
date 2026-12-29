@@ -19,24 +19,31 @@ let
     lib.mapAttrsToList (name: file: ''--ro-bind ${file} "$state/models/${name}"'') webuiModels
   );
 
+  # One subfolder per base model; ../local-ai creates and shares it, and links ~/LoRAs
+  # here. sd-server skips links that leave its folder, so use the real path.
+  loraDir = "/var/tmp/qwen4/models/loras";
+  sd-draw = "${pkgs.python3}/bin/python3 -I ${./sd_draw.py}";
+
   imagine = pkgs.writeShellApplication {
     name = "imagine";
     runtimeInputs = [ sd pkgs.coreutils ];
     text = ''
       if [ $# -lt 1 ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
         echo "usage: imagine PROMPT [sd-cli options, e.g. -W 1280 -H 720 -s 7 -o out.png]" >&2
+        echo "       imagine --loras   (then put <lora:NAME:0.8> in the prompt)" >&2
         exit 2
       fi
+      if [ "$1" = "--loras" ]; then exec ${sd-draw} ${loraDir}/z-image --loras; fi
       prompt="$1"; shift
       mkdir -p ${lib.escapeShellArg outDir}
       out=${lib.escapeShellArg outDir}/"$(date +%Y%m%d-%H%M%S).png"
       # Later options win, so anything in "$@" overrides these defaults.
-      sd-cli \
+      ${sd-draw} ${loraDir}/z-image "$prompt" \
         --diffusion-model ${models.z-image-turbo} \
         --llm ${models.qwen3} \
         --vae ${models.z-image-vae} \
         --cfg-scale 1.0 --steps 8 -W 1024 -H 1024 -s -1 \
-        -o "$out" -p "$prompt" "$@"
+        -o "$out" "$@"
     '';
   };
 
@@ -44,8 +51,10 @@ let
     name = "image-edit";
     runtimeInputs = [ sd pkgs.coreutils pkgs.gawk pkgs.imagemagick ];
     text = ''
+      if [ "''${1:-}" = "--loras" ]; then exec ${sd-draw} ${loraDir}/flux-klein --loras; fi
       if [ $# -lt 2 ]; then
         echo "usage: image-edit IMAGE INSTRUCTION [sd-cli options, e.g. -r second.png -s 7 -o out.png]" >&2
+        echo "       image-edit --loras   (then put <lora:NAME:0.8> in the instruction)" >&2
         exit 2
       fi
       input="$1"; prompt="$2"; shift 2
@@ -68,13 +77,13 @@ let
 
       mkdir -p ${lib.escapeShellArg outDir}
       out=${lib.escapeShellArg outDir}/"$(date +%Y%m%d-%H%M%S)-edit.png"
-      sd-cli \
+      ${sd-draw} ${loraDir}/flux-klein "$prompt" \
         --diffusion-model ${models.flux2-klein} \
         --llm ${models.qwen3} \
         --vae ${models.flux2-vae} \
         --cfg-scale 1.0 --steps 4 --sampling-method euler \
         -W "$width" -H "$height" -s -1 \
-        -r "$tmp/ref.png" -o "$out" -p "$prompt" "$@"
+        -r "$tmp/ref.png" -o "$out" "$@"
     '';
   };
 
@@ -90,7 +99,7 @@ let
       exec bwrap --dev-bind / / --tmpfs "$state/models" ${bindModels} \
         --die-with-parent sd-server --listen-ip 127.0.0.1 --listen-port 8368 \
         --serve-html-path ${webui}/index.html \
-        --model-dir "$state/models" --dgl-dir "$state/dgl" \
+        --model-dir "$state/models" --lora-model-dir ${loraDir} --dgl-dir "$state/dgl" \
         --output-dir ${lib.escapeShellArg outDir} \
         --weight-residency-ttl 300 "$@"
     '';

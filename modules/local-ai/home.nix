@@ -12,7 +12,7 @@ let
   };
 in
 {
-  home.packages = [ ai.ai-chat ai.private-ai ];
+  home.packages = [ ai.ai-chat ai.private-ai ai.lora-add ];
 
   # No model is loaded until one is used, and idle models are unloaded.
   systemd.user.services.ai-chat = {

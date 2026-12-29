@@ -2,19 +2,44 @@
 #   ai-chat   normal instance, state in ~/.local/share/local-ai
 #   private-ai  same stack plus its own browser, sandboxed: no network, and the
 #             only writable place on disk is ~/Vault/private-ai
-{ lib, callPackage, writeShellApplication, writeText, open-webui, llama-swap
+{ lib, callPackage, fetchurl, writeShellApplication, writeText, open-webui, llama-swap
 , stable-diffusion-cpp-vulkan, chromium, bubblewrap, util-linux, coreutils, curl
-, gnused, procps, bash, xdg-utils, libnotify
+, procps, bash, xdg-utils, libnotify, python3
 , runModel ? "/home/nix/Documents/Research/Qwen4/run-model.sh"
   # Unpacked sensenova-u16:rocm container, its kernel cache, weights, and u16.py.
 , senseRoot ? "/var/tmp/qwen4/sensenova"
 , senseModels ? "/var/tmp/qwen4/models/sensenova-u16"
+  # LoRAs: one folder per model family.
+, loraDir ? "/var/tmp/qwen4/models/loras"
 , senseRepo ? "/home/nix/Documents/Research/SenseNova-U1.6-ROCm"
 }:
 let
   img = callPackage ../image-gen/models.nix { };
-  sd = "${stable-diffusion-cpp-vulkan}/bin/sd-server --listen-ip 127.0.0.1 --listen-port \${PORT}"
-    + " --output-dir @DATA@/images --dgl-dir @DATA@/dgl --cfg-scale 1.0 --llm ${img.qwen3}";
+  # Chroma1 (Apache-2.0, uncensored), fast and full, and the text encoder. They use the
+  # FLUX.1 VAE, which is the same file as Z-Image's.
+  chroma-flash = fetchurl {
+    url = "https://huggingface.co/silveroxides/Chroma1-Flash-GGUF/resolve/b0a50e822dbd7ade978a76808a395cfb60c8f66f/Chroma1-HD-Flash-Q8_0.gguf";
+    sha256 = "8dd6330a785a342a92ffc827979e883dc9504ed262d2cf65c678c0ef1b7f7063";
+  };
+  chroma-hd = fetchurl {
+    url = "https://huggingface.co/silveroxides/Chroma1-HD-GGUF/resolve/d3b77bf4eb5b84c0b50e9a1e83f6e8074ed85f82/Chroma1-HD-Q8_0.gguf";
+    sha256 = "8c8d66177bfc584573dd21584399ebc1f00bde60acbbc48ac3cc8f58f10c6094";
+  };
+  t5xxl = fetchurl {
+    url = "https://huggingface.co/city96/t5-v1_1-xxl-encoder-gguf/resolve/005a6ea51a7d0b84d677b3e633bb52a8c85a83d9/t5-v1_1-xxl-encoder-Q8_0.gguf";
+    sha256 = "9ec60f6028534b7fe5af439fcb535d75a68592a9ca3fcdeb175ef89e3ee99825";
+  };
+  # Abliterated copy of the Qwen3-4B text encoder that both image models use.
+  qwen3-abl = fetchurl {
+    url = "https://huggingface.co/BennyDaBall/Qwen3-4b-Z-Image-Turbo-AbliteratedV1/resolve/f3b6fc678771ca5a983c9dd4d5946f666c14c467/Z-Image-AbliteratedV1.Q8_0.gguf";
+    sha256 = "6272f0f8db9e91f5ed748c51da27f646ae2d2cb2a28460a38294192288f85298";
+  };
+  pythonWithPillow = python3.withPackages (p: [ p.pillow ]);
+  imageServer = lib.fileset.toSource {
+    root = ./.;
+    fileset = lib.fileset.unions [ ./image_server.py ./sensenova_server.py ]; # shared chat code
+  };
+  sd = "${stable-diffusion-cpp-vulkan}/bin/sd-server --output-dir @DATA@/images --dgl-dir @DATA@/dgl --cfg-scale 1.0";
   chat = name: gb: {
     cmd = "${coreutils}/bin/env PORT=\${PORT} CTX=32768 ${bash}/bin/bash ${runModel} ${name}";
     ttl = 900;
@@ -23,25 +48,30 @@ let
   # GPU memory each needs at 32K context, in GB (measured 2026-12-28, rounded up).
   chatModels = {
     qwen36 = 26; qwen4 = 30; gemma4 = 22; qwen38 = 27; muse = 29;
-    qwen36-abl = 27; qwen4-abl = 30; gemma4-abl = 24; qwen38-abl = 23;
+    qwen36-abl = 27; qwen4-abl = 30; gemma4-abl = 24; orion = 28; qwen38-abl = 23;
   };
-  image = args: {
-    cmd = "${sd} ${args}"; checkEndpoint = "/v1/models"; ttl = 300; unlisted = true;
-    capacities.gpu_gb = 14;
+  # name: also the prefix of saved files; ending in -edit makes it edit pictures.
+  image = name: size: gb: args: {
+    cmd = "${coreutils}/bin/env PORT=\${PORT} U16_OUT=@DATA@/images ${pythonWithPillow}/bin/python3 -B ${imageServer}/image_server.py ${name} ${size} ${sd} ${args}";
+    ttl = 300;
+    capacities.gpu_gb = gb;
   };
+  chroma = model: "--lora-model-dir @LORAS@/chroma --diffusion-model ${model} --t5xxl ${t5xxl} --vae ${img.z-image-vae} --model-args chroma_use_dit_mask=false";
+  zImage = "--lora-model-dir @LORAS@/z-image --diffusion-model ${img.z-image-turbo} --vae ${img.z-image-vae} --steps 8";
+  fluxKlein = "--lora-model-dir @LORAS@/flux-klein --diffusion-model ${img.flux2-klein} --vae ${img.flux2-vae} --steps 4 --sampling-method euler";
 
   # Runs the unpacked ROCm container without Docker.
   sensenova = writeShellApplication {
     name = "sensenova-server";
     runtimeInputs = [ bubblewrap coreutils ];
     text = ''
-      # sensenova-server DATA (PORT comes from the environment)
+      # sensenova-server DATA LORAS (PORT comes from the environment)
       # Local time as a fixed offset (POSIX signs are reversed), for file names.
       tz() { local z; z=$(date +%z); case $z in -*) echo "LOC+''${z:1:2}:''${z:3:2}" ;; *) echo "LOC-''${z:1:2}:''${z:3:2}" ;; esac; }
       exec bwrap --ro-bind ${senseRoot}/rootfs / --ro-bind /proc /proc --ro-bind /sys /sys \
         --dev /dev --dev-bind /dev/kfd /dev/kfd --dev-bind /dev/dri /dev/dri --tmpfs /tmp \
         --bind "$1/sensenova-cache" /cache --bind "$1/images" /images \
-        --ro-bind ${senseModels} /models --ro-bind ${senseRepo} /app --ro-bind ${./sensenova_server.py} /server.py \
+        --ro-bind-try "$2/sensenova" /tmp/loras --ro-bind ${senseModels} /models --ro-bind ${senseRepo} /app --ro-bind ${./sensenova_server.py} /server.py \
         --die-with-parent --clearenv --setenv PORT "$PORT" --setenv HOME /cache --setenv LANG C.UTF-8 --setenv TZ "$(tz)" \
         --setenv PATH /usr/local/bin:/usr/bin:/bin --setenv LD_LIBRARY_PATH /opt/rocm/lib \
         --setenv PYTHONPATH /opt/SenseNova-U1/src --setenv HF_HUB_OFFLINE 1 --setenv PYTHONDONTWRITEBYTECODE 1 \
@@ -57,13 +87,17 @@ let
     logToStdout = "proxy";
     includeAliasesInList = true;
     models = lib.mapAttrs chat chatModels // {
-      z-image = image "--diffusion-model ${img.z-image-turbo} --vae ${img.z-image-vae} --steps 8";
-      flux-klein = image "--diffusion-model ${img.flux2-klein} --vae ${img.flux2-vae} --steps 4 --sampling-method euler";
-      sensenova-draw = {
-        cmd = "${coreutils}/bin/env PORT=\${PORT} ${sensenova}/bin/sensenova-server @DATA@";
+      z-image = image "z-image" "1024x1024" 14 "--llm ${img.qwen3} ${zImage}";
+      z-image-abl = image "z-image-abl" "1024x1024" 14 "--llm ${qwen3-abl} ${zImage}";
+      flux-klein = image "flux-klein-edit" "1024x1024" 14 "--llm ${img.qwen3} ${fluxKlein}";
+      flux-klein-abl = image "flux-klein-abl-edit" "1024x1024" 14 "--llm ${qwen3-abl} ${fluxKlein}";
+      chroma = image "chroma" "768x768" 20 "${chroma chroma-flash} --steps 8 --sampling-method heun --scheduler smoothstep" // { aliases = [ "chroma-remix" ]; };
+      chroma-hd = image "chroma-hd" "768x768" 20 "${chroma chroma-hd} --steps 20 --sampling-method euler --cfg-scale 3.0 --negative-prompt 'low quality, ugly, unfinished, out of focus, deformed, disfigured, blurry'";
+      sensenova-chat = {
+        cmd = "${coreutils}/bin/env PORT=\${PORT} ${sensenova}/bin/sensenova-server @DATA@ @LORAS@";
         ttl = 300;
-        aliases = [ "sensenova-edit" "sensenova-ask" "sensenova-tutorial" ];
-        capacities.gpu_gb = 40;
+        aliases = [ "sensenova-chat-abl" "sensenova-draw" "sensenova-edit" "sensenova-ask" "sensenova-tutorial" ];
+        capacities.gpu_gb = 42;
       };
     };
     # The GPU can address about 47 GB. A chat model and an image model fit
@@ -73,7 +107,7 @@ let
 
   stack = writeShellApplication {
     name = "local-ai-stack";
-    runtimeInputs = [ open-webui llama-swap coreutils curl gnused procps ];
+    runtimeInputs = [ open-webui llama-swap coreutils curl procps python3 ];
     text = ''
       # local-ai-stack DATA PORT SWAP_PORT [command to run once ready]
       data=$1 port=$2 swap=$3; shift 3
@@ -82,7 +116,10 @@ let
       # Start from the compiled GPU kernels so the first SenseNova image is not slow.
       [ -d "$data/sensenova-cache" ] || cp -r --no-preserve=mode ${senseRoot}/cache "$data/sensenova-cache"
       [ -s "$data/secret" ] || head -c 32 /dev/urandom | base64 > "$data/secret"
-      sed "s#@DATA@#$data#g" ${swapConfig} > "$data/llama-swap.json"
+      # The sandbox combines the vault's LoRAs with the shared ones in /tmp/loras.
+      loras=${loraDir}
+      if [ -d /tmp/loras/z-image/vault ]; then loras=/tmp/loras; fi
+      python3 -I ${./make_config.py} ${swapConfig} "$data" "$loras" > "$data/llama-swap.json"
       trap 'kill $(jobs -p) 2>/dev/null; wait' EXIT
 
       llama-swap -config "$data/llama-swap.json" -listen "127.0.0.1:$swap" > "$data/logs/llama-swap.log" 2>&1 &
@@ -159,6 +196,10 @@ let
       for p in /var/tmp/qwen4/models ${senseRoot}; do
         if [ -d "$p" ]; then args+=(--ro-bind "$p" "$p"); fi
       done
+      for d in "$dir"/loras/*/; do
+        d=$(basename "$d"); mkdir -p "$dir/loras/$d"
+        args+=(--ro-bind "$dir/loras/$d" "/tmp/loras/$d/vault" --ro-bind-try "${loraDir}/$d" "/tmp/loras/$d/shared")
+      done
       if [ -S "$run/''${WAYLAND_DISPLAY:-}" ]; then
         args+=(--ro-bind "$run/$WAYLAND_DISPLAY" "$run/$WAYLAND_DISPLAY" --setenv WAYLAND_DISPLAY "$WAYLAND_DISPLAY")
       fi
@@ -179,12 +220,15 @@ let
         *) say "The vault is not mounted. Run vault-mount first."; exit 1 ;;
       esac
       umask 077
-      mkdir -p "$data"
+      mkdir -p "$data"/{loras/{z-image,flux-klein,chroma,sensenova},models/{chat,z-image,flux-klein,chroma}}
       exec 9> "$data/.lock"
       flock -n 9 || { say "Already running."; exit 1; }
       # Free the GPU if the normal instance has a model loaded.
       curl -fs -m 15 http://127.0.0.1:9292/unload > /dev/null || true
       say "Starting, about 15 seconds. Close its window to stop."
+      # The vault is an image file there; if that disk fills up, writes inside the vault fail.
+      free=$(df --output=avail -BG "$HOME/Documents" | tail -1 | tr -dc 0-9)
+      if [ "$free" -lt 20 ]; then say "/home has only $free GB free. Don't add models to the vault, or it could be damaged."; fi
       mkdir -p "$data/logs"; rc=0
       # Browser GPU work alongside ROCm has hung the 890M, so hide the GPU from the
       # browser. --disable-gpu alone is not enough: it still opens the device.
@@ -199,4 +243,9 @@ let
       say "Stopped. It is safe to run vault-unmount."
     '';
   };
-in { inherit ai-chat ai-chat-server private-ai stack sandbox; }
+  lora-add = writeShellApplication {
+    name = "lora-add";
+    runtimeInputs = [ curl python3 ];
+    text = ''exec python3 -I ${./lora_add.py} "$@"'';
+  };
+in { inherit lora-add ai-chat ai-chat-server private-ai stack sandbox; }

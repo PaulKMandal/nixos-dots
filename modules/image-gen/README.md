@@ -8,6 +8,25 @@ image-edit me.png "put the hat from image 2 on the person in image 1" -r hat.png
 sd-webui                                            # http://127.0.0.1:8368/
 ```
 
+## LoRAs
+
+Install one with `lora-add FILE_OR_LINK` (from `../local-ai`). It detects the model, fixes
+FLUX.2 klein files that would only partly load, and saves to `~/LoRAs/z-image` (for
+`imagine`) or `~/LoRAs/flux-klein` (for `image-edit`). Then name it in the prompt, as in
+the chat UI:
+
+```sh
+imagine --loras                                     # list them (image-edit --loras too)
+imagine "Pixel art style. a red fox <lora:pixel-art:0.8>"
+```
+
+Without a number the strength is 1. Any unique part of the name works. A LoRA only fits
+the model it was trained for; otherwise you get an error or a warning. Many need a trigger
+phrase, given on their download page. `sd-webui` ignores these tags: pick LoRAs from its
+own list instead. `~/LoRAs` links to `/var/tmp/qwen4/models/loras` (see `../local-ai`).
+
+## Notes
+
 Results go to `~/Pictures/generated`. Extra arguments are passed to `sd-cli`
 (`sd-cli --help`) and override the defaults. Seeds are random unless `-s` is given.
 
