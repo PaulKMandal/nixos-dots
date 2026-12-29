@@ -349,11 +349,17 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.close_connection = True
 
-        def send(delta, finish=None):
-            o = {**base, "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
-            self.wfile.write(f"data: {json.dumps(o)}\n\n".encode())
+        def write(o):
+            self.wfile.write(f"data: {json.dumps({**base, 'object': 'chat.completion.chunk', **o})}\n\n".encode())
             self.wfile.flush()
 
+        def send(delta, finish=None):
+            write({"choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
+
+        def status(text, done=False):  # Open WebUI shows this above the reply; it is not part of the chat
+            write({"choices": [], "event": {"type": "status", "data": {"description": text.strip(), "done": done}}})
+
+        start, progress = time.time(), False
         try:
             send({"role": "assistant", "content": ""})
             while True:
@@ -365,7 +371,13 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 if piece is None:
                     break
-                send(piece)
+                if text := piece.pop("reasoning_content", None):
+                    status(text)
+                    progress = True
+                if piece:
+                    send(piece)
+            if progress:
+                status(f"Took {time.time() - start:.0f} s", True)
             send({}, "stop")
             self.wfile.write(b"data: [DONE]\n\n")
         except OSError:
