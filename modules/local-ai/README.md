@@ -9,6 +9,10 @@
 The **image dashboard** (make, edit and restyle pictures) and **model load times** are linked
 in the notice at the top of the chat. `private-ai` also opens each in its own tab.
 
+`private-ai` opens its window at once: the image dashboard works after a second or two and the chat
+after about 6 (longer for the first start after a reboot). To get there it leaves out the libraries for Open WebUI's built-in document
+search and local voice models (`leftOut` in `package.nix`); attached files still work.
+
 `private-ai` needs the vault (`vault-mount`) and runs Open WebUI, the models and its own
 browser in a bubblewrap sandbox. The rest of the disk is read-only to it, `/tmp` is in
 memory, and Docker, D-Bus and the journal are hidden. Not covered: the clipboard,
@@ -42,11 +46,22 @@ screenshots, and swap (which is on the encrypted system disk).
 
 This is the stable-diffusion.cpp web UI from `../image-gen`, run by llama-swap so that it shares
 the GPU limit. Pick a "Ready:" recipe under the model button. To edit a picture, use FLUX.2 klein
-and add it as a reference image. Pictures are not kept unless you download them; in `private-ai`
-downloads go to `~/Vault/private-ai/downloads`. Your own models in the vault are listed under `my/`.
+and add it as a reference image. Your own models in the vault are listed under `my/`.
 
-Opening it can unload an idle chat model, and it stops after 5 idle minutes; the page then starts it
-again when needed.
+Opening it can unload an idle chat model. It stays up when idle, but frees its model's memory after 5
+minutes. Loading a large chat model can stop it, never while it is drawing; the page starts it again
+when needed.
+
+## Saved pictures
+
+Every finished picture is saved by itself, from the chat, the Image button and the dashboard, even
+if the tab is closed while it is being drawn:
+
+- `ai-chat`: `~/Pictures/ai-chat` (a link to `~/.local/share/local-ai/images`)
+- `private-ai`: `~/Vault/private-ai/images`
+
+Nothing there is ever deleted automatically. A drawing is lost only if it is stopped, or if
+`private-ai` itself is closed before it finishes.
 
 ## Styles
 

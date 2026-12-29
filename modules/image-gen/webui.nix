@@ -13,8 +13,8 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     hash = "sha256-9DJZtktueVu+mU31rgzz3kq2f6N6yJi2glSCeJQWE24=";
   };
 
-  # Adds the Style button. styles.json is shared with ../local-ai.
-  patches = [ ./webui/styles.patch ];
+  # Adds the Style button, and says where a picture was saved. styles.json is shared with ../local-ai.
+  patches = [ ./webui/webui.patch ];
   postPatch = ''
     cp ${./styles.json} src/styles.json
     cp ${./webui/styles.ts} src/lib/styles.ts

@@ -1,4 +1,4 @@
-{ pkgs, ... }:
+{ pkgs, config, ... }:
 let
   ai = pkgs.callPackage ./package.nix {
     # One pixel-exact image comparison (of ~1600 tests) fails in nixos-26.05.
@@ -13,6 +13,10 @@ let
 in
 {
   home.packages = [ ai.ai-chat ai.private-ai ai.lora-add ];
+
+  # Every picture made in ai-chat is kept there; private-ai keeps its own in the vault.
+  home.file."Pictures/ai-chat".source =
+    config.lib.file.mkOutOfStoreSymlink "${config.home.homeDirectory}/.local/share/local-ai/images";
 
   # No model is loaded until one is used, and idle models are unloaded.
   systemd.user.services.ai-chat = {

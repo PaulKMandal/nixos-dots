@@ -2,7 +2,7 @@
 #   ai-chat   normal instance, state in ~/.local/share/local-ai
 #   private-ai  same stack plus its own browser, sandboxed: no network, and the
 #             only writable place on disk is ~/Vault/private-ai
-{ lib, callPackage, fetchurl, writeShellApplication, writeText, open-webui
+{ lib, callPackage, fetchurl, writeShellApplication, writeText, runCommand, open-webui
 , stable-diffusion-cpp-vulkan, chromium, bubblewrap, util-linux, coreutils, curl
 , procps, bash, xdg-utils, libnotify, python3
 , runModel ? "/home/nix/Documents/Research/Qwen4/run-model.sh"
@@ -72,7 +72,7 @@ let
   # so that it shares the GPU limit below. Loads a model when a picture is made.
   imageDashboard = writeShellApplication {
     name = "image-dashboard";
-    runtimeInputs = [ bubblewrap coreutils stable-diffusion-cpp-vulkan ];
+    runtimeInputs = [ bubblewrap coreutils python3 stable-diffusion-cpp-vulkan ];
     text = ''
       # image-dashboard DATA LORAS (PORT comes from the environment)
       state=$1/dashboard
@@ -81,7 +81,7 @@ let
       # The vault's own models appear as my/... in the file lists.
       exec bwrap --dev-bind / / --tmpfs "$state/models" ${dashboard.bindModels} \
         --ro-bind "$1/models" "$state/models/diffusion_models/my" --die-with-parent \
-        sd-server --listen-ip 127.0.0.1 --listen-port "$PORT" --serve-html-path ${dashboard.webui}/index.html \
+        python3 -B ${./dashboard_server.py} "$1/images" sd-server --serve-html-path ${dashboard.webui}/index.html \
         --model-dir "$state/models" --lora-model-dir "$2" --dgl-dir "$1/dgl" --output-dir "$1/images" \
         --weight-residency-ttl 300 --max-vram 20 # drops the previous model after switching
     '';
@@ -111,7 +111,7 @@ let
       image-dashboard = {
         cmd = "${coreutils}/bin/env PORT=\${PORT} ${imageDashboard}/bin/image-dashboard @DATA@ @LORAS@";
         checkEndpoint = "/sdcpp/v1/capabilities";
-        ttl = 300;
+        ttl = 0; # stays up when idle; sd-server frees the weights itself after 5 minutes
         unlisted = true; # not a chat model
         capacities.gpu_gb = 21;
       };
@@ -121,11 +121,21 @@ let
     routing.router = { use = "capacity"; settings.capacity.pools.gpu_gb = 44; };
   });
 
+  # Open WebUI spends half its start importing these. They only serve its built-in document
+  # search and voice models, which private-ai does not use, so make the imports fail.
+  leftOut = runCommand "left-out" { } ''
+    mkdir $out
+    for m in sentence_transformers torch transformers nltk; do
+      echo "raise ImportError('left out of private-ai, see package.nix')" > $out/$m.py
+    done
+  '';
+
   stack = writeShellApplication {
     name = "local-ai-stack";
     runtimeInputs = [ open-webui (callPackage ./llama-swap.nix { }) coreutils curl procps python3 ];
     text = ''
-      # local-ai-stack DATA PORT SWAP_PORT [command to run once ready]
+      # local-ai-stack DATA PORT SWAP_PORT [command]   With a command (private-ai's browser),
+      # everything stops when it ends; it starts at once and the chat follows seconds later.
       data=$1 port=$2 swap=$3; shift 3
       umask 077
       mkdir -p "$data"/{webui,static,images,dgl,logs,home}
@@ -138,7 +148,7 @@ let
       python3 -I ${./make_config.py} ${swapConfig} "$data" "$loras" > "$data/llama-swap.json"
       trap 'kill $(jobs -p) 2>/dev/null; wait' EXIT
 
-      LOAD_TIMES="$data/load-times.jsonl" llama-swap -config "$data/llama-swap.json" -listen "127.0.0.1:$swap" > "$data/logs/llama-swap.log" 2>&1 &
+      LOAD_TIMES="$data/load-times.jsonl" SWAP_URL="http://127.0.0.1:$swap" llama-swap -config "$data/llama-swap.json" -listen "127.0.0.1:$swap" > "$data/logs/llama-swap.log" 2>&1 &
 
       api=http://127.0.0.1:$swap/v1
       WEBUI_SECRET_KEY=$(cat "$data/secret")
@@ -156,16 +166,24 @@ let
       export IMAGE_SIZE=1024x1024 IMAGES_OPENAI_API_BASE_URL=$api IMAGES_OPENAI_API_KEY=local
       export ENABLE_IMAGE_EDIT=True IMAGE_EDIT_ENGINE=openai IMAGE_EDIT_MODEL=flux-klein
       export IMAGES_EDIT_OPENAI_API_BASE_URL=$api IMAGES_EDIT_OPENAI_API_KEY=local
-      open-webui serve --host 127.0.0.1 --port "$port" > "$data/logs/open-webui.log" 2>&1 &
+      ui="" need=2
+      if [ $# -gt 0 ]; then
+        PYTHONPATH=${leftOut} open-webui serve --host 127.0.0.1 --port "$port" > "$data/logs/open-webui.log" 2>&1 &
+        for _ in $(seq 50); do curl -fs "$web/health" > /dev/null && break; sleep 0.1; done
+        "$@" & ui=$! need=3
+      else
+        open-webui serve --host 127.0.0.1 --port "$port" > "$data/logs/open-webui.log" 2>&1 &
+      fi
 
       for i in $(seq 180); do
         curl -fs "http://127.0.0.1:$port/health" > /dev/null && break
-        if [ "$(jobs -rp | wc -l)" -lt 2 ] || [ "$i" = 180 ]; then
+        if [ -n "$ui" ] && ! kill -0 "$ui" 2> /dev/null; then break; fi # window already closed
+        if [ "$(jobs -rp | wc -l)" -lt "$need" ] || [ "$i" = 180 ]; then
           echo "local-ai: failed to start, see $data/logs" >&2; exit 1
         fi
         sleep 1
       done
-      if [ $# -gt 0 ]; then "$@"; else
+      if [ -n "$ui" ]; then wait "$ui"; else
         echo "Ready: http://127.0.0.1:$port (Ctrl+C to stop)"; wait -n
       fi
     '';
@@ -244,8 +262,8 @@ let
       exec 9> "$data/.lock"
       flock -n 9 || { say "Already running."; exit 1; }
       # Free the GPU if the normal instance has a model loaded.
-      curl -fs -m 15 http://127.0.0.1:9292/unload > /dev/null || true
-      say "Starting, about 15 seconds. It opens tabs for chat, images and load times. Close the window to stop."
+      curl -fs -m 15 http://127.0.0.1:9292/unload > /dev/null &
+      say "Starting. It opens tabs for chat, images and load times. Close the window to stop."
       # The vault is an image file there; if that disk fills up, writes inside the vault fail.
       free=$(df --output=avail -BG "$HOME/Documents" | tail -1 | tr -dc 0-9)
       if [ "$free" -lt 20 ]; then say "/home has only $free GB free. Don't add models to the vault, or it could be damaged."; fi
@@ -257,7 +275,7 @@ let
         --ro-bind /dev/null /dev/kfd --die-with-parent -- \
         ${chromium}/bin/chromium --user-data-dir="$data/browser" --ozone-platform=wayland \
         --disable-gpu --no-first-run --no-default-browser-check --password-store=basic \
-        http://127.0.0.1:8081 http://127.0.0.1:9292/upstream/image-dashboard/ http://127.0.0.1:9292/load-times \
+        file://${./starting.html} http://127.0.0.1:9292/upstream/image-dashboard/ http://127.0.0.1:9292/load-times \
         > "$data/logs/launch.log" 2>&1 || rc=$?
       sync -f "$data"
       if [ "$rc" != 0 ]; then say "Stopped with an error; see $data/logs."; exit "$rc"; fi

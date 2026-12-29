@@ -1,8 +1,16 @@
 diff --git a/src/App.vue b/src/App.vue
-index 5d03734..eef4aff 100644
+index 5d03734..4e7bd23 100644
 --- a/src/App.vue
 +++ b/src/App.vue
-@@ -23,6 +23,7 @@ import { assignImageEntries, clearImageEntries, filesToImageEntries, removeImage
+@@ -16,13 +16,14 @@ import StatusChip from "./components/StatusChip.vue";
+ import GenerationProgress from "./components/GenerationProgress.vue";
+ import ImageCompare from "./components/ImageCompare.vue";
+ import DglWorkspace from "./components/DglWorkspace.vue";
+-import { cancelJob, getCapabilities, getJob, readServerApiKey, saveServerApiKey, submitImageJob, submitVideoJob } from "./lib/api";
++import { cancelJob, getCapabilities, getJob, getSaved, readServerApiKey, saveServerApiKey, submitImageJob, submitVideoJob } from "./lib/api";
+ import { applyRecipeDefaults, buildRequestBodyForMode, createBlankForm, formFromCapabilities } from "./lib/form";
+ import { availableCacheModes, featuresForMode, supportsEta, supportsFlowShift, usesSCM } from "./lib/generation-features";
+ import { assignImageEntries, clearImageEntries, filesToImageEntries, removeImageEntry } from "./lib/images";
  import { createStoredRef, normalizePollIntervalMs, normalizePreviewInterval } from "./lib/settings";
  import { getNotificationPermission, isNotificationSupported, requestNotificationPermission, sendBrowserNotification } from "./lib/notifications";
  import { useLoraSelection } from "./lib/lora-selection";
@@ -10,7 +18,30 @@ index 5d03734..eef4aff 100644
  import { useTheme } from "./lib/theme";
  import { useMediaInput } from "./lib/media-input";
  import { usePromptEnhancement } from "./lib/prompt-enhancement";
-@@ -672,6 +673,7 @@ async function generate(): Promise<void> {
+@@ -103,6 +104,7 @@ const comparisonIndex = ref<number | null>(0);
+ const submittedComparison = ref<{ jobId: string; initialImage: string | null; referenceImages: string[] } | null>(null);
+ const submittedAspectRatio = ref<number | null>(null);
+ const statusMessage = ref("");
++const savedFiles = ref("");
+ const statusTone = ref("");
+ const cancelling = ref(false);
+ let pollVersion = 0;
+@@ -629,6 +631,14 @@ async function pollJob(id: string): Promise<void> {
+         if (currentStatus.value === "completed") {
+             setMessage(currentJob.value?.kind === "vid_gen" ? "Video generation completed." : "Image generation completed.", "success");
+             notifyJobFinished("completed", currentJob.value?.kind || null);
++            const saved = await getSaved(baseUrl.value, id);
++            if (saved && currentJob.value?.id === id) {
++                if (saved.error) setMessage(`NOT saved (${saved.error}). Use Download to keep it.`, "error");
++                else {
++                    savedFiles.value = saved.files.join(", ");
++                    setMessage(`Saved in ${saved.folder}`, "saved");
++                }
++            }
+             return;
+         }
+         if (currentStatus.value === "cancelled") {
+@@ -672,6 +682,7 @@ async function generate(): Promise<void> {
          const request = buildRequestBodyForMode(mode, {
              ...form,
              ...size,
@@ -18,6 +49,23 @@ index 5d03734..eef4aff 100644
              ...(mode === "video" ? { video_frames: videoLength.frames, fps: videoLength.fps } : {}),
              lora: loras.value.filter((item) => !loraInactiveReason(item)),
              preview_mode: previewMode.value,
+@@ -1067,7 +1078,7 @@ onBeforeUnmount(() => {
+                     </div>
+ 
+                     <div class="canvas-overlays">
+-                        <div v-if="statusMessage && statusTone !== 'success'" class="status-message stage-message" role="status" :class="statusTone === 'error' ? 'status-message--error' : ''">{{ statusMessage }}</div>
++                        <div v-if="statusMessage && !['success', 'saved'].includes(statusTone)" class="status-message stage-message" role="status" :class="statusTone === 'error' ? 'status-message--error' : ''">{{ statusMessage }}</div>
+                         <div v-else-if="currentJob?.error?.message" class="status-message status-message--error stage-message" role="alert">{{ currentJob.error.message }}</div>
+ 
+                         <div v-if="currentImages.length > 1" class="thumb-row">
+@@ -1082,6 +1093,7 @@ onBeforeUnmount(() => {
+                     <GenerationProgress v-if="currentJob" :job="currentJob" :now="nowMilliseconds">
+                         <template #actions>
+                             <div class="stage-actions">
++                                <span v-if="statusTone === 'saved'" class="hint" role="status" :title="savedFiles">{{ statusMessage }}</span>
+                                 <select v-if="comparisonInputs && comparisonInputs.referenceImages.length > 1" v-model="comparisonIndex"
+                                     class="btn-ghost stage-compare-select" aria-label="Comparison reference image">
+                                     <option :value="null">Result</option>
 diff --git a/src/components/PromptComposer.vue b/src/components/PromptComposer.vue
 index ef6ec69..d12d8c3 100644
 --- a/src/components/PromptComposer.vue
@@ -65,3 +113,23 @@ index ef6ec69..d12d8c3 100644
                  <button v-if="hasLoras" class="composer-chip" type="button" :aria-expanded="activePanel === 'lora'" aria-controls="composer-panel" @click="open('lora', $event)">LoRA<span v-if="loraCount"> · {{ loraCount }}</span></button>
                  <button class="composer-chip" type="button" aria-label="Aspect Ratio and Resolution" :aria-expanded="activePanel === 'resolution'" aria-controls="composer-panel" @click="open('resolution', $event)"><span class="toolbar-ratio" aria-hidden="true"></span>{{ aspectLabel(size, sizeMultiple) }} · {{ sizeError ? 'Custom size' : `${size.width} × ${size.height}` }} <ChevronIcon class="composer-chevron" /></button>
                  <button class="composer-chip composer-chip--sample" type="button" :title="samplingTitle" :aria-label="`Sample & Guidance. ${samplingTitle}`" :aria-expanded="activePanel === 'sample'" aria-controls="composer-panel" @click="open('sample', $event)"><span class="composer-chip__summary">{{ samplingSummary }}</span><ChevronIcon class="composer-chevron" /></button>
+diff --git a/src/lib/api.ts b/src/lib/api.ts
+index ba533a5..ae22eb8 100644
+--- a/src/lib/api.ts
++++ b/src/lib/api.ts
+@@ -78,6 +78,15 @@ export function mediaViewUrl(root: string, path: string, revision = 0): string {
+     return withBase("", "/sdcpp/v1/view?" + params);
+ }
+ 
++// Only behind ../local-ai/dashboard_server.py, which saves every result. Undefined elsewhere.
++export async function getSaved(baseUrl: string, id: string): Promise<{ files: string[]; folder: string; error?: string } | undefined> {
++    try {
++        return await fetchJson(baseUrl, `/saved/${encodeURIComponent(id)}`);
++    } catch {
++        return undefined;
++    }
++}
++
+ export function submitImageJob(baseUrl: string, body: unknown): Promise<Job> {
+     return fetchJson<Job>(baseUrl, "/sdcpp/v1/img_gen", {
+         method: "POST",

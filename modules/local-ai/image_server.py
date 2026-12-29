@@ -178,6 +178,10 @@ class Handler(chat.Handler):
             data = r.read()
         except OSError as e:
             return self.reply({"error": {"message": str(e)}}, 503)
+        if self.path.startswith("/v1/images/") and r.status == 200:  # the Image button
+            for i in json.loads(data).get("data") or []:
+                if i.get("b64_json"):
+                    chat.save(Image.open(io.BytesIO(base64.b64decode(i["b64_json"]))), NAME)
         self.send_response(r.status)
         self.send_header("Content-Type", r.getheader("Content-Type", "application/json"))
         self.send_header("Content-Length", str(len(data)))
