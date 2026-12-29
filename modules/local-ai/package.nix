@@ -2,7 +2,7 @@
 #   ai-chat   normal instance, state in ~/.local/share/local-ai
 #   private-ai  same stack plus its own browser, sandboxed: no network, and the
 #             only writable place on disk is ~/Vault/private-ai
-{ lib, callPackage, fetchurl, writeShellApplication, writeText, open-webui, llama-swap
+{ lib, callPackage, fetchurl, writeShellApplication, writeText, open-webui
 , stable-diffusion-cpp-vulkan, chromium, bubblewrap, util-linux, coreutils, curl
 , procps, bash, xdg-utils, libnotify, python3
 , runModel ? "/home/nix/Documents/Research/Qwen4/run-model.sh"
@@ -72,6 +72,7 @@ let
     captureBuffer = 0; # never keep prompts or replies for debugging
     logToStdout = "proxy";
     includeAliasesInList = true;
+    sendLoadingState = true; # shown as a status line, see llama-swap.nix
     models = lib.mapAttrs chat chatModels // {
       z-image = image "z-image" "1024x1024" 14 "--llm ${img.qwen3} ${zImage}";
       z-image-abl = image "z-image-abl" "1024x1024" 14 "--llm ${qwen3-abl} ${zImage}";
@@ -93,7 +94,7 @@ let
 
   stack = writeShellApplication {
     name = "local-ai-stack";
-    runtimeInputs = [ open-webui llama-swap coreutils curl procps python3 ];
+    runtimeInputs = [ open-webui (callPackage ./llama-swap.nix { }) coreutils curl procps python3 ];
     text = ''
       # local-ai-stack DATA PORT SWAP_PORT [command to run once ready]
       data=$1 port=$2 swap=$3; shift 3

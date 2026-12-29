@@ -31,6 +31,9 @@ screenshots, and swap (which is on the encrypted system disk).
   image, or the last SenseNova image in the chat. Prompts may end with `--size 768x512 --seed 7`.
 - llama-swap starts models on demand and unloads what does not fit; the GB figures are in
   `package.nix`.
+  A line above the reply says when a model is loading, how long it took, or that it failed.
+  That is a patch (`llama-swap-status.patch`); if a llama-swap update breaks it, use the stock
+  package in `package.nix` and turn `sendLoadingState` off.
 
 ## LoRAs
 

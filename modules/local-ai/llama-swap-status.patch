@@ -30,7 +30,7 @@ diff -ru a/internal/router/base.go b/internal/router/base.go
  		}
 diff -ru a/internal/router/base_test.go b/internal/router/base_test.go
 --- a/internal/router/base_test.go	2026-12-28 21:15:00.009176973 -0600
-+++ b/internal/router/base_test.go	2026-12-28 21:15:00.026752593 -0600
++++ b/internal/router/base_test.go	2026-12-28 21:30:08.254642682 -0600
 @@ -829,7 +829,7 @@
  	if got := w.Header().Get("Content-Type"); got != "application/json" {
  		t.Fatalf("Content-Type=%q want application/json", got)
@@ -40,15 +40,17 @@ diff -ru a/internal/router/base_test.go b/internal/router/base_test.go
  		t.Fatalf("429 body contains loading stream: %q", w.Body.String())
  	}
  	// OpenAI clients read body["error"]["message"], so "error" must decode as
-@@ -869,7 +869,7 @@
+@@ -869,8 +869,8 @@
  
  	body := w.Body.String()
  	// The loading text is streamed a few characters per frame, so reassemble it.
 -	if content := extractStreamedContent(body); !strings.Contains(content, "llama-swap loading model") {
+-		t.Fatalf("loading stream did not start, so this is not the path under test: %q", content)
 +	if !strings.Contains(body, "\"Loading ") || !strings.Contains(body, "\"Could not load ") {
- 		t.Fatalf("loading stream did not start, so this is not the path under test: %q", content)
++		t.Fatalf("loading stream did not start, so this is not the path under test: %q", body)
  	}
  	for _, line := range strings.Split(strings.TrimRight(body, "\n"), "\n") {
+ 		if line != "" && !strings.HasPrefix(line, "data: ") {
 diff -ru a/internal/router/loading.go b/internal/router/loading.go
 --- a/internal/router/loading.go	2026-12-28 21:09:39.035225762 -0600
 +++ b/internal/router/loading.go	2026-12-28 21:09:39.105237495 -0600
