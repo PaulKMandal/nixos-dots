@@ -107,13 +107,14 @@ let
       mkdir -p "$state/dgl" "$state/models" ${lib.escapeShellArg outDir}
       cd "$state"
       echo "Web UI: http://127.0.0.1:8368/ (Ctrl+C to stop)" >&2
-      # Localhost only. Models are unloaded after 5 idle minutes.
+      # Localhost only. Models are unloaded after 5 idle minutes, or sooner when another
+      # model needs the room: at most 20 GB of GPU memory is used.
       exec bwrap --dev-bind / / --tmpfs "$state/models" ${dashboard.bindModels} \
         --die-with-parent sd-server --listen-ip 127.0.0.1 --listen-port 8368 \
         --serve-html-path ${dashboard.webui}/index.html \
         --model-dir "$state/models" --lora-model-dir ${loraDir} --dgl-dir "$state/dgl" \
         --output-dir ${lib.escapeShellArg outDir} \
-        --weight-residency-ttl 300 "$@"
+        --weight-residency-ttl 300 --max-vram 20 "$@"
     '';
   };
 in
