@@ -1,5 +1,5 @@
 diff --git a/src/App.vue b/src/App.vue
-index 5d03734..6635679 100644
+index 5d03734..4edf8c7 100644
 --- a/src/App.vue
 +++ b/src/App.vue
 @@ -1,6 +1,7 @@
@@ -10,7 +10,7 @@ index 5d03734..6635679 100644
  import PromptComposer from "./components/PromptComposer.vue";
  import PromptEnhancementSettings from "./components/PromptEnhancementSettings.vue";
  import ReferenceInputs from "./components/ReferenceInputs.vue";
-@@ -16,13 +17,17 @@ import StatusChip from "./components/StatusChip.vue";
+@@ -16,13 +17,18 @@ import StatusChip from "./components/StatusChip.vue";
  import GenerationProgress from "./components/GenerationProgress.vue";
  import ImageCompare from "./components/ImageCompare.vue";
  import DglWorkspace from "./components/DglWorkspace.vue";
@@ -24,12 +24,13 @@ index 5d03734..6635679 100644
  import { useLoraSelection } from "./lib/lora-selection";
 +import { applyStyle, currentStyle, styleLora } from "./lib/styles";
 +import { useJobTiming } from "./lib/timing";
++import { useServerState } from "./lib/server-state";
 +import { withoutMetadata } from "./lib/clean";
 +import JobDetails, { type Submitted } from "./components/JobDetails.vue";
  import { useTheme } from "./lib/theme";
  import { useMediaInput } from "./lib/media-input";
  import { usePromptEnhancement } from "./lib/prompt-enhancement";
-@@ -93,23 +98,29 @@ const serviceOnline = ref(false);
+@@ -93,23 +99,29 @@ const serviceOnline = ref(false);
  const capabilities = ref<Capabilities | null>(null);
  const selectedRecipe = ref<Recipe | null>(null);
  const dimensionMultiple = computed(() => sizeMultiple(selectedRecipe.value?.size_multiple));
@@ -61,7 +62,21 @@ index 5d03734..6635679 100644
  const videoConstraints = computed(() => selectedRecipe.value?.video_constraints);
  const videoLength = reactive(useVideoLength(form, videoConstraints));
  const composer = ref<InstanceType<typeof PromptComposer> | null>(null);
-@@ -129,7 +140,15 @@ const modelName = computed(() => {
+@@ -117,6 +129,13 @@ const modeDrafts = new Map<GenerationMode, GenerationForm>();
+ const videoInput = useMediaInput("video", toRef(form, "ref_video"));
+ const audioInput = useMediaInput("audio", toRef(form, "ref_audio"));
+ const submitting = ref(false);
++const server = useServerState();
++const waiting = ref<AbortController | null>(null); // a request the server has not taken yet
++const waitingSince = ref(0);
++const waitingText = computed(() => {
++    const seconds = Math.floor((nowMilliseconds.value - waitingSince.value) / 1000);
++    return waiting.value && seconds >= 1 ? `${server.waitingFor()} · ${seconds} s` : "";
++});
+ 
+ let pollTimer = 0;
+ let elapsedTimer = 0;
+@@ -129,7 +148,15 @@ const modelName = computed(() => {
  
  const supportedModes = computed(() => capabilities.value?.supported_modes || []);
  const useSelectedRecipe = computed(() => selectedRecipe.value?.source === "builtin" || selectedRecipe.value?.source === "user");
@@ -78,7 +93,7 @@ index 5d03734..6635679 100644
  const recipeMode = computed<GenerationMode>(() => {
      if (useSelectedRecipe.value && selectedRecipe.value) {
          return selectedRecipe.value.defaults?.video_frames !== undefined ? "video" : "image";
-@@ -174,6 +193,14 @@ const sampleScheduler = computed({
+@@ -174,6 +201,14 @@ const sampleScheduler = computed({
      },
  });
  const availableLoras = computed(() => capabilities.value?.loras || []);
@@ -93,7 +108,7 @@ index 5d03734..6635679 100644
  const generationFeatures = computed<GenerationFeatures>(() => {
      const declared = useSelectedRecipe.value ? selectedRecipe.value?.effective_features : capabilities.value?.generation_features;
      const features = { ...declared };
-@@ -451,7 +478,12 @@ function selectRecipe(recipe: Recipe, refreshCurrent = true): void {
+@@ -451,7 +486,12 @@ function selectRecipe(recipe: Recipe, refreshCurrent = true): void {
              for (const key of ["width", "height", "video_frames", "fps", "strength"] as const) form[key] = defaults[key];
              deepAssign(form.sample_params, defaults.sample_params);
              deepAssign(form.high_noise_sample_params, defaults.high_noise_sample_params);
@@ -106,7 +121,7 @@ index 5d03734..6635679 100644
              applyRecipeDefaults(form, recipe.defaults);
          }
      }
-@@ -460,6 +492,22 @@ function selectRecipe(recipe: Recipe, refreshCurrent = true): void {
+@@ -460,6 +500,22 @@ function selectRecipe(recipe: Recipe, refreshCurrent = true): void {
      if (!useSelectedRecipe.value && refreshCurrent) void refreshCapabilities(true);
  }
  
@@ -129,7 +144,7 @@ index 5d03734..6635679 100644
  let capabilitiesRequest = 0;
  
  async function refreshCapabilities(preserveMessage = false): Promise<void> {
-@@ -548,7 +596,7 @@ async function openEnhancementSettings(): Promise<void> {
+@@ -548,7 +604,7 @@ async function openEnhancementSettings(): Promise<void> {
      composer.value?.close();
      settingsOpen.value = true;
      await nextTick();
@@ -138,7 +153,7 @@ index 5d03734..6635679 100644
  }
  
  function stopPolling(): void {
-@@ -629,6 +677,15 @@ async function pollJob(id: string): Promise<void> {
+@@ -629,6 +685,15 @@ async function pollJob(id: string): Promise<void> {
          if (currentStatus.value === "completed") {
              setMessage(currentJob.value?.kind === "vid_gen" ? "Video generation completed." : "Image generation completed.", "success");
              notifyJobFinished("completed", currentJob.value?.kind || null);
@@ -154,7 +169,7 @@ index 5d03734..6635679 100644
              return;
          }
          if (currentStatus.value === "cancelled") {
-@@ -668,12 +725,18 @@ async function generate(): Promise<void> {
+@@ -668,12 +733,18 @@ async function generate(): Promise<void> {
      if (invalidSize) { setMessage(invalidSize, "error"); return; }
      if (mode === "video" && videoLength.error) { setMessage(videoLength.error, "error"); return; }
      submitting.value = true;
@@ -174,7 +189,7 @@ index 5d03734..6635679 100644
              preview_mode: previewMode.value,
              preview_interval: normalizePreviewInterval(previewInterval.value),
          }, generationFeatures.value);
-@@ -683,6 +746,18 @@ async function generate(): Promise<void> {
+@@ -683,13 +754,38 @@ async function generate(): Promise<void> {
          } else if (presetSigmaSteps.value) {
              request.sample_params.custom_sigmas = [];
          }
@@ -193,7 +208,30 @@ index 5d03734..6635679 100644
          await ensureNotificationPermission();
          clearMessage();
          startElapsedTimer();
-@@ -699,6 +774,7 @@ async function generate(): Promise<void> {
+         const body = model ? { ...request, model } : request;
+-        const job = mode === "video"
+-            ? await submitVideoJob(baseUrl.value, body)
+-            : await submitImageJob(baseUrl.value, body);
++        waitingSince.value = Date.now();
++        waiting.value = new AbortController();
++        const looking = window.setInterval(() => void server.look(), 1000);
++        let job: Job;
++        try {
++            job = mode === "video"
++                ? await submitVideoJob(baseUrl.value, body)
++                : await submitImageJob(baseUrl.value, body, waiting.value.signal);
++        } catch (error) {
++            if (waiting.value.signal.aborted) throw new Error("Stopped waiting. Nothing was drawn.");
++            throw error;
++        } finally {
++            window.clearInterval(looking);
++            waiting.value = null;
++            void server.look();
++        }
+         selectedOutputIndex.value = 0;
+         comparisonIndex.value = 0;
+         submittedComparison.value = mode === "image" ? {
+@@ -699,6 +795,7 @@ async function generate(): Promise<void> {
          } : null;
          const ratio = Number(request.width) / Number(request.height);
          submittedAspectRatio.value = Number.isFinite(ratio) && ratio > 0 ? ratio : 1;
@@ -201,7 +239,27 @@ index 5d03734..6635679 100644
          currentJob.value = job;
          await pollJob(currentJob.value.id);
      } catch (error) {
-@@ -745,7 +821,14 @@ function removeLora(index: number): void {
+@@ -728,6 +825,19 @@ async function cancelCurrentJob(): Promise<void> {
+     }
+ }
+ 
++async function unloadModels(): Promise<void> {
++    await server.unload(isJobRunning.value, async () => {
++        const job = currentJob.value;
++        if (!job) return;
++        stopPolling();
++        ++pollVersion;
++        await cancelJob(baseUrl.value, job.id).catch(() => null); // asking for it again would start the server again
++        stopElapsedTimer();
++        currentJob.value = { ...job, status: "cancelled" };
++        setMessage("Job cancelled.", "error");
++    });
++}
++
+ async function addLora(): Promise<void> {
+     const index = loras.value.length;
+     loras.value.push({
+@@ -745,7 +855,14 @@ function removeLora(index: number): void {
  
  async function assignImages(target: ImageTarget, files: FileList): Promise<void> {
      const readDimensions = generationMode.value === "image" && (target === "init_image" || target === "ref_images");
@@ -217,7 +275,7 @@ index 5d03734..6635679 100644
      if (!images.length) {
          return;
      }
-@@ -766,7 +849,14 @@ function removeCollectionImage(target: "ref_images" | "control_frames", index: n
+@@ -766,7 +883,14 @@ function removeCollectionImage(target: "ref_images" | "control_frames", index: n
  
  async function replaceCollectionImage(target: "ref_images" | "control_frames", image: ImageEntry, files: FileList): Promise<void> {
      if (!files.length) return;
@@ -233,7 +291,7 @@ index 5d03734..6635679 100644
      const index = form[target].indexOf(image);
      if (replacement && index >= 0) form[target].splice(index, 1, replacement);
  }
-@@ -817,6 +907,25 @@ function downloadSelected(): void {
+@@ -817,6 +941,25 @@ function downloadSelected(): void {
      link.remove();
  }
  
@@ -259,7 +317,7 @@ index 5d03734..6635679 100644
  function openLightbox(src: string | null | undefined = previewImageSrc.value, alt = "Expanded image"): void {
      if (!src) {
          return;
-@@ -894,8 +1003,23 @@ onMounted(() => {
+@@ -894,8 +1037,23 @@ onMounted(() => {
      refreshNotificationPermission();
      window.addEventListener("paste", onPaste);
      refreshCapabilities();
@@ -283,7 +341,25 @@ index 5d03734..6635679 100644
  onBeforeUnmount(() => {
      stopPolling();
      stopElapsedTimer();
-@@ -1067,7 +1191,11 @@ onBeforeUnmount(() => {
+@@ -908,7 +1066,8 @@ onBeforeUnmount(() => {
+         <header class="studio-header">
+             <a class="studio-brand" href="#" aria-label="stable-diffusion.cpp home" @click.prevent="settingsOpen = false; dglOpen = false"><img class="studio-brand__mark" :src="brandIcon" alt="" /><span>stable-diffusion.cpp</span></a>
+             <div class="studio-header__actions">
+-                <StatusChip :status="serviceOnline ? 'online' : 'offline'" :label="serviceOnline ? 'Online' : 'Offline'" />
++                <StatusChip :status="server.ready.value === false ? 'asleep' : serviceOnline ? 'online' : 'offline'"
++                    :label="server.ready.value === false ? 'Asleep, starts when needed' : serviceOnline ? 'Online' : 'Offline'" />
+                 <button class="btn-ghost studio-theme-toggle" type="button" :aria-label="themeToggleLabel" :title="themeToggleLabel" @click="toggleTheme">
+                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                         <template v-if="resolvedTheme === 'dark'">
+@@ -918,6 +1077,7 @@ onBeforeUnmount(() => {
+                         <path v-else d="M20.9 13.3A9 9 0 0 1 10.7 3.1a9 9 0 1 0 10.2 10.2Z" />
+                     </svg>
+                 </button>
++                <button v-if="server.behindSwap" class="btn-ghost" type="button" title="Free the GPU: unload all models, also those of the chat and ComfyUI" @click="unloadModels">Unload models</button>
+                 <button class="btn-ghost" type="button" :aria-pressed="dglOpen && !settingsOpen" @click="toggleDgl">DGL</button>
+                 <button class="btn-ghost" type="button" :aria-pressed="settingsOpen" @click="openSettings">Settings</button>
+             </div>
+@@ -1067,7 +1227,15 @@ onBeforeUnmount(() => {
                      </div>
  
                      <div class="canvas-overlays">
@@ -292,11 +368,15 @@ index 5d03734..6635679 100644
 +                            This model recommends {{ notRecommended }}.
 +                            <button class="btn-ghost" type="button" @click="useRecommended">Use recommended</button>
 +                        </div>
-+                        <div v-if="statusMessage && !['success', 'saved'].includes(statusTone)" class="status-message stage-message" role="status" :class="statusTone === 'error' ? 'status-message--error' : ''">{{ statusMessage }}</div>
++                        <div v-if="waitingText" class="status-message stage-message" role="status">
++                            {{ waitingText }}
++                            <button v-if="server.ready.value === false" class="btn-ghost" type="button" @click="waiting?.abort()">Stop waiting</button>
++                        </div>
++                        <div v-else-if="statusMessage && !['success', 'saved'].includes(statusTone)" class="status-message stage-message" role="status" :class="statusTone === 'error' ? 'status-message--error' : ''">{{ statusMessage }}</div>
                          <div v-else-if="currentJob?.error?.message" class="status-message status-message--error stage-message" role="alert">{{ currentJob.error.message }}</div>
  
                          <div v-if="currentImages.length > 1" class="thumb-row">
-@@ -1079,9 +1207,10 @@ onBeforeUnmount(() => {
+@@ -1079,9 +1247,10 @@ onBeforeUnmount(() => {
                  </div>
  
                  <div class="stage-footer">
@@ -308,7 +388,7 @@ index 5d03734..6635679 100644
                                  <select v-if="comparisonInputs && comparisonInputs.referenceImages.length > 1" v-model="comparisonIndex"
                                      class="btn-ghost stage-compare-select" aria-label="Comparison reference image">
                                      <option :value="null">Result</option>
-@@ -1090,7 +1219,8 @@ onBeforeUnmount(() => {
+@@ -1090,7 +1259,8 @@ onBeforeUnmount(() => {
                                  <button v-else-if="comparisonInputs" class="btn-ghost stage-compare-button" type="button" :aria-pressed="comparisonIndex !== null"
                                      @click="comparisonIndex = comparisonIndex === null ? 0 : null">Compare</button>
                                  <button class="btn-ghost" type="button" aria-haspopup="dialog" @click="generationDetails?.showModal()">Details</button>
@@ -318,7 +398,7 @@ index 5d03734..6635679 100644
                              </div>
                          </template>
                      </GenerationProgress>
-@@ -1108,7 +1238,7 @@ onBeforeUnmount(() => {
+@@ -1108,7 +1278,7 @@ onBeforeUnmount(() => {
                  @resize="setGenerationSize" @follow-input-size="followInputSize = true" @generate="generate" @cancel="cancelCurrentJob"
                  @dragover="onReferenceDragover" @drop="onReferenceDrop">
                  <template #inputs>
@@ -327,7 +407,7 @@ index 5d03734..6635679 100644
                          @select-image="assignImages" @clear-image="clearImage" @remove-image="removeCollectionImage" @replace-image="replaceCollectionImage" @preview="openImageEntry"
                          @select-media="(kind, files) => kind === 'video' ? videoInput.select(files) : audioInput.select(files)"
                          @clear-media="kind => kind === 'video' ? videoInput.clear() : audioInput.clear()" @preview-media="sectionState.referenceMedia = true; composer?.openMore($event)" />
-@@ -1334,38 +1464,14 @@ onBeforeUnmount(() => {
+@@ -1334,38 +1504,14 @@ onBeforeUnmount(() => {
                  </template>
              </PromptComposer>
          </main>
@@ -535,13 +615,14 @@ index 9334de4..114909c 100644
      </div>
  </template>
 diff --git a/src/lib/api.ts b/src/lib/api.ts
-index ba533a5..9c62721 100644
+index ba533a5..02af8d6 100644
 --- a/src/lib/api.ts
 +++ b/src/lib/api.ts
-@@ -78,6 +78,15 @@ export function mediaViewUrl(root: string, path: string, revision = 0): string {
+@@ -78,9 +78,19 @@ export function mediaViewUrl(root: string, path: string, revision = 0): string {
      return withBase("", "/sdcpp/v1/view?" + params);
  }
  
+-export function submitImageJob(baseUrl: string, body: unknown): Promise<Job> {
 +// Only behind ../local-ai/dashboard_server.py, which saves every result. Undefined elsewhere.
 +export async function getSaved(baseUrl: string, id: string): Promise<{ files: string[]; folder: string; error?: string } | undefined> {
 +    try {
@@ -551,10 +632,14 @@ index ba533a5..9c62721 100644
 +    }
 +}
 +
- export function submitImageJob(baseUrl: string, body: unknown): Promise<Job> {
++export function submitImageJob(baseUrl: string, body: unknown, signal?: AbortSignal): Promise<Job> {
      return fetchJson<Job>(baseUrl, "/sdcpp/v1/img_gen", {
          method: "POST",
-@@ -98,6 +107,15 @@ export function submitVideoJob(baseUrl: string, body: unknown): Promise<Job> {
++        signal,
+         headers: {
+             "Content-Type": "application/json",
+         },
+@@ -98,6 +108,15 @@ export function submitVideoJob(baseUrl: string, body: unknown): Promise<Job> {
      });
  }
  

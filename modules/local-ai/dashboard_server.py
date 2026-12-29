@@ -250,7 +250,10 @@ class Handler(BaseHTTPRequestHandler):
             new = json.loads(data)["id"]
             remember(new, self.path, body)
             watch(new)
-        elif job in NOW:
+        elif job and m[2] and r.status < 300:  # cancelled: never start it again, even if stopped before it ends
+            for f in ("job.json", "request.json"):
+                (WORK / job / f).unlink(missing_ok=True)
+        if job in NOW:
             data = data.replace(NOW[job].encode(), job.encode())
         if self.command == "POST" and r.status >= 400:
             data = explain(data, start)

@@ -20,6 +20,7 @@ let
       rev = "6ea2651e7df66d7585f6ffee804b20e92fb38b8a";
       hash = "sha256-/ZwecgxTTMo9J1whdEJci8lEkOy/yP+UmjbpOAA3BvU=";
     }} $out/ComfyUI-GGUF
+    cp -r ${./hold_gpu} $out/hold_gpu
   '';
   packages = runCommand "comfyui-packages-${version}" { nativeBuildInputs = [ unzip ]; } ''
     mkdir $out; cd $out
@@ -62,7 +63,7 @@ writeShellApplication {
       --dev /dev --dev-bind /dev/kfd /dev/kfd --dev-bind /dev/dri /dev/dri --tmpfs /tmp --tmpfs /mnt \
       --bind "$b" /mnt/comfyui --ro-bind ${modelFolder} /tmp/ready --ro-bind ${nodes} /tmp/nodes \
       --ro-bind "$1/models" /tmp/mine --ro-bind-try "$2" /tmp/loras \
-      --die-with-parent --clearenv --setenv HOME /mnt/comfyui/home --setenv LANG C.UTF-8 \
+      --die-with-parent --clearenv --setenv HOME /mnt/comfyui/home --setenv LANG C.UTF-8 --setenv SWAP_URL "''${SWAP_URL:-}" \
       --setenv PATH /usr/local/bin:/usr/bin:/bin --setenv LD_LIBRARY_PATH /opt/rocm/lib \
       --setenv PYTHONPATH ${packages} --setenv HF_HUB_OFFLINE 1 --setenv PYTHONDONTWRITEBYTECODE 1 \
       --chdir ${src} python main.py --listen 127.0.0.1 --port "$PORT" --base-directory /mnt/comfyui \

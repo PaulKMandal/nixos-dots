@@ -93,6 +93,10 @@ While drawing, the chat and the dashboard show the time so far and the average p
 average leaves out the first step, which includes loading. The dashboard's Details button shows
 the times, model files, settings, the seed used, the prompt sent and the saved file.
 
+**Unload models** in the dashboard, or the same link in the chat's banner, frees the GPU: it stops every
+model and whatever it is doing. If the dashboard was stopped for another model it says "Asleep"; Generate then says
+what it is waiting for.
+
 Picking a model sets its recommended steps, CFG and sampler. If you change them, the page says what
 the model recommends, with a button to go back.
 
@@ -149,7 +153,7 @@ preset at the same strength. At 1 it added people and bent an arm in tests.
 
 ## ComfyUI
 
-The link in the chat's banner, or `/upstream/comfyui/` on llama-swap's port. It takes turns on the
+The link in the chat's banner, or `/comfyui/` on llama-swap's port. It takes turns on the
 GPU with the other models and stops after 30 minutes without use. It has the same model files
 (load `.gguf` ones with the "GGUF" nodes), your own models and all LoRAs, can write only to `comfyui/`
 in the data folder, and runs with `--offline`. Add-ons go into `comfyui/custom_nodes`; those that need more Python

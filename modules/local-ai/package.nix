@@ -145,10 +145,11 @@ let
         aliases = [ "sensenova-chat-abl" "sensenova-draw" "sensenova-edit" "sensenova-ask" "sensenova-tutorial" ];
         capacities.gpu_gb = 42;
       };
-      comfyui = {
+      # llama-swap knows this id: at /comfyui/ an open tab does not count as use.
+      comfyui_auto = {
         cmd = "${coreutils}/bin/env PORT=\${PORT} ${comfyui}/bin/comfyui-server @DATA@ @LORAS@";
         checkEndpoint = "/api/system_stats";
-        ttl = 1800; # an open tab may not count as use; it keeps the workflow and reconnects
+        ttl = 1800; # comfyui/hold_gpu keeps it busy while drawing
         unlisted = true; # not a chat model
         capacities.gpu_gb = 42;
       };
@@ -201,7 +202,7 @@ let
       export OFFLINE_MODE=True HF_HUB_OFFLINE=1 DO_NOT_TRACK=true SCARF_NO_ANALYTICS=true ANONYMIZED_TELEMETRY=False ENABLE_OTEL=False
       web=http://127.0.0.1:$swap
       WEBUI_BANNERS=$(printf '[{"id":"links","type":"info","title":"","dismissible":false,"timestamp":0,"content":"%s"}]' \
-        "[Image dashboard]($web/upstream/image-dashboard/) (make, edit and restyle pictures) · [ComfyUI]($web/upstream/comfyui/) · [Model load times]($web/load-times) · [Model names]($web/names)")
+        "[Image dashboard]($web/upstream/image-dashboard/) (make, edit and restyle pictures) · [ComfyUI]($web/comfyui/) · [Model load times]($web/load-times) · [Model names]($web/names) · [Unload models]($web/unload)")
       export WEBUI_BANNERS
       export ENABLE_COMMUNITY_SHARING=False ENABLE_OLLAMA_API=False
       export OPENAI_API_BASE_URL=$api OPENAI_API_KEY=local DEFAULT_MODELS=qwen36
