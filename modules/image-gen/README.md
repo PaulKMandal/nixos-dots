@@ -3,6 +3,7 @@
 ```sh
 imagine "a red fox in snow, golden hour"            # Z-Image Turbo
 imagine "wide desert vista" -W 1280 -H 720 -s 7
+imagine --model chroma "an oil painting of a lighthouse"   # or chroma-hd
 image-edit photo.jpg "make it a snowy winter scene"  # FLUX.2 klein 4B
 image-edit me.png "put the hat from image 2 on the person in image 1" -r hat.png
 sd-webui                                            # http://127.0.0.1:8368/
@@ -12,7 +13,8 @@ sd-webui                                            # http://127.0.0.1:8368/
 
 Install one with `lora-add FILE_OR_LINK` (from `../local-ai`). It detects the model, fixes
 FLUX.2 klein files that would only partly load, and saves to `~/LoRAs/z-image` (for
-`imagine`) or `~/LoRAs/flux-klein` (for `image-edit`). Then name it in the prompt, as in
+`imagine`), `~/LoRAs/chroma` (for `imagine --model chroma` or `chroma-hd`) or
+`~/LoRAs/flux-klein` (for `image-edit`). Then name it in the prompt, as in
 the chat UI:
 
 ```sh
@@ -33,8 +35,11 @@ Results go to `~/Pictures/generated`. Extra arguments are passed to `sd-cli`
 - Z-Image Turbo is text-to-image only: `imagine PROMPT -i photo.png --strength 0.5`
   re-renders a photo loosely, but does not follow edit instructions. Its editing
   sibling has no public weights, so edits use FLUX.2 klein 4B. Both are Apache-2.0.
-- In the web UI pick the `z-image-turbo` or `flux2-klein-4b` recipe, the
-  `Qwen3-4B` text encoder, and the matching VAE (`z-image-ae` or `flux2-vae`).
-- Weights (about 16 GB) are pinned in `models.nix` and live in `/nix/store`, on the
+- Chroma1 has no safety tuning. `chroma` (Flash) takes about 3.5 minutes at its default
+  768x768; `chroma-hd` takes about 9 and uses a negative prompt.
+- In the web UI pick one of the recipes that start with "Ready:". Each fills in its model
+  files and settings. The web UI cannot preset a negative prompt, so type one for Chroma1 HD,
+  for example the one in `home.nix`. The other recipes need their files picked by hand.
+- Weights (about 40 GB) are pinned in `models.nix` and live in `/nix/store`, on the
   root volume, because `/home` is nearly full. Any host that builds this config
   downloads them.

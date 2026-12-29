@@ -15,20 +15,6 @@
 }:
 let
   img = callPackage ../image-gen/models.nix { };
-  # Chroma1 (Apache-2.0, uncensored), fast and full, and the text encoder. They use the
-  # FLUX.1 VAE, which is the same file as Z-Image's.
-  chroma-flash = fetchurl {
-    url = "https://huggingface.co/silveroxides/Chroma1-Flash-GGUF/resolve/b0a50e822dbd7ade978a76808a395cfb60c8f66f/Chroma1-HD-Flash-Q8_0.gguf";
-    sha256 = "8dd6330a785a342a92ffc827979e883dc9504ed262d2cf65c678c0ef1b7f7063";
-  };
-  chroma-hd = fetchurl {
-    url = "https://huggingface.co/silveroxides/Chroma1-HD-GGUF/resolve/d3b77bf4eb5b84c0b50e9a1e83f6e8074ed85f82/Chroma1-HD-Q8_0.gguf";
-    sha256 = "8c8d66177bfc584573dd21584399ebc1f00bde60acbbc48ac3cc8f58f10c6094";
-  };
-  t5xxl = fetchurl {
-    url = "https://huggingface.co/city96/t5-v1_1-xxl-encoder-gguf/resolve/005a6ea51a7d0b84d677b3e633bb52a8c85a83d9/t5-v1_1-xxl-encoder-Q8_0.gguf";
-    sha256 = "9ec60f6028534b7fe5af439fcb535d75a68592a9ca3fcdeb175ef89e3ee99825";
-  };
   # Abliterated copy of the Qwen3-4B text encoder that both image models use.
   qwen3-abl = fetchurl {
     url = "https://huggingface.co/BennyDaBall/Qwen3-4b-Z-Image-Turbo-AbliteratedV1/resolve/f3b6fc678771ca5a983c9dd4d5946f666c14c467/Z-Image-AbliteratedV1.Q8_0.gguf";
@@ -56,7 +42,7 @@ let
     ttl = 300;
     capacities.gpu_gb = gb;
   };
-  chroma = model: "--lora-model-dir @LORAS@/chroma --diffusion-model ${model} --t5xxl ${t5xxl} --vae ${img.z-image-vae} --model-args chroma_use_dit_mask=false";
+  chroma = model: "--lora-model-dir @LORAS@/chroma --diffusion-model ${model} --t5xxl ${img.t5xxl} --vae ${img.z-image-vae} --model-args chroma_use_dit_mask=false";
   zImage = "--lora-model-dir @LORAS@/z-image --diffusion-model ${img.z-image-turbo} --vae ${img.z-image-vae} --steps 8";
   fluxKlein = "--lora-model-dir @LORAS@/flux-klein --diffusion-model ${img.flux2-klein} --vae ${img.flux2-vae} --steps 4 --sampling-method euler";
 
@@ -91,8 +77,8 @@ let
       z-image-abl = image "z-image-abl" "1024x1024" 14 "--llm ${qwen3-abl} ${zImage}";
       flux-klein = image "flux-klein-edit" "1024x1024" 14 "--llm ${img.qwen3} ${fluxKlein}";
       flux-klein-abl = image "flux-klein-abl-edit" "1024x1024" 14 "--llm ${qwen3-abl} ${fluxKlein}";
-      chroma = image "chroma" "768x768" 20 "${chroma chroma-flash} --steps 8 --sampling-method heun --scheduler smoothstep" // { aliases = [ "chroma-remix" ]; };
-      chroma-hd = image "chroma-hd" "768x768" 20 "${chroma chroma-hd} --steps 20 --sampling-method euler --cfg-scale 3.0 --negative-prompt 'low quality, ugly, unfinished, out of focus, deformed, disfigured, blurry'";
+      chroma = image "chroma" "768x768" 20 "${chroma img.chroma-flash} --steps 8 --sampling-method heun --scheduler smoothstep" // { aliases = [ "chroma-remix" ]; };
+      chroma-hd = image "chroma-hd" "768x768" 20 "${chroma img.chroma-hd} --steps 20 --sampling-method euler --cfg-scale 3.0 --negative-prompt 'low quality, ugly, unfinished, out of focus, deformed, disfigured, blurry'";
       sensenova-chat = {
         cmd = "${coreutils}/bin/env PORT=\${PORT} ${sensenova}/bin/sensenova-server @DATA@ @LORAS@";
         ttl = 300;

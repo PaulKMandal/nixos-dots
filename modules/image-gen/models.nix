@@ -6,7 +6,7 @@ let
   };
 in
 {
-  # Text encoder, shared by both models.
+  # Text encoder, shared by Z-Image and FLUX.2 klein.
   qwen3 = hf "unsloth/Qwen3-4B-GGUF" "22c9fc8a8c7700b76a1789366280a6a5a1ad1120"
     "Qwen3-4B-Q8_0.gguf" "eed555233267a33c7e8ee31682762cc7751b3f6d224039086e0e846f05fffa5d";
 
@@ -19,4 +19,13 @@ in
     "flux-2-klein-4b-Q8_0.gguf" "0bba6951258ec8f92d51114a8fa13e66828297bfff58a738f52729b3ef66fa28";
   flux2-vae = hf "Comfy-Org/flux2-klein-4B" "5b3abca5c0dc1ecd4eaf3340868d09063fc1c965"
     "split_files/vae/flux2-vae.safetensors" "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3";
+
+  # Chroma1 (Apache-2.0, uncensored), fast and full, and its text encoder. It uses the
+  # FLUX.1 VAE, which is the same file as z-image-vae.
+  chroma-flash = hf "silveroxides/Chroma1-Flash-GGUF" "b0a50e822dbd7ade978a76808a395cfb60c8f66f"
+    "Chroma1-HD-Flash-Q8_0.gguf" "8dd6330a785a342a92ffc827979e883dc9504ed262d2cf65c678c0ef1b7f7063";
+  chroma-hd = hf "silveroxides/Chroma1-HD-GGUF" "d3b77bf4eb5b84c0b50e9a1e83f6e8074ed85f82"
+    "Chroma1-HD-Q8_0.gguf" "8c8d66177bfc584573dd21584399ebc1f00bde60acbbc48ac3cc8f58f10c6094";
+  t5xxl = hf "city96/t5-v1_1-xxl-encoder-gguf" "005a6ea51a7d0b84d677b3e633bb52a8c85a83d9"
+    "t5-v1_1-xxl-encoder-Q8_0.gguf" "9ec60f6028534b7fe5af439fcb535d75a68592a9ca3fcdeb175ef89e3ee99825";
 }
