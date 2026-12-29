@@ -2,7 +2,7 @@
 """OpenAI-style server around SenseNova-U1.6-ROCm's U16 class (kept loaded).
 
 Chat models, one loaded model behind all of them:
-  sensenova-chat      ordinary chat that can see images
+  sensenova-chat      chat that can see images, and draws or edits when asked to
   sensenova-chat-abl  the same with most refusals removed
   sensenova-draw      text -> image
   sensenova-edit      edits the attached image, or the last one it made in this chat
@@ -112,11 +112,22 @@ def split_prompt(prompt):
     return *options(prompt), loras
 
 
+PICTURE = r"[a-z0-9.-]+-\d{8}-\d{6}-[0-9a-f]{6}"  # file name of a picture made here
+
+
+def clean(text, role):
+    """Drop the file tags Open WebUI puts before messages with attachments, and copies of them in replies."""
+    if role == "user":
+        return re.sub(r"\A\s*<attached_files>.*?</attached_files>\s*", "", text, flags=re.S)
+    return re.sub(r"</?attached_files>\s*|<file type=\"[^>]*/>\s*", "", text) if role == "assistant" else text
+
+
 def parts(msg):
     c = msg.get("content") or ""
+    role = msg.get("role")
     if isinstance(c, str):
-        return c, []
-    text = " ".join(p.get("text", "") for p in c if p.get("type") == "text")
+        return clean(c, role), []
+    text = clean(" ".join(p.get("text", "") for p in c if p.get("type") == "text"), role)
     imgs = []
     for p in c:
         if p.get("type") == "image_url":
@@ -134,7 +145,7 @@ def latest_images(messages):
         if imgs:
             return imgs
         if msg.get("role") == "assistant":
-            for name in reversed(re.findall(r"[a-z0-9-]+-\d{8}-\d{6}-[0-9a-f]{6}", text)):
+            for name in reversed(re.findall(PICTURE, text)):
                 f = OUT / f"{name}.png"
                 if f.exists():
                     return [load_image(f.read_bytes())]
@@ -152,12 +163,13 @@ def failure(e):
 
 
 def converse(r, emit, stopped, abliterated):
-    """Ordinary chat: emits text as it is written, until done or stopped()."""
+    """Emits text as it is written, until done or stopped(). True if the user wants a picture instead."""
     history, made = [], []
     for msg in r["messages"]:
         role, (text, imgs) = msg.get("role"), parts(msg)
         if role == "assistant":  # show the model pictures made here along with the next question
             made += latest_images([msg])
+            text = re.sub(rf"\*{PICTURE}\*\s*", "", text)  # captions, which it might copy
         elif role == "user":
             imgs, made = made + imgs, []
         else:
@@ -173,7 +185,7 @@ def converse(r, emit, stopped, abliterated):
         U.use_loras(loras)
         reply = U.chat(history, max_new_tokens=max(1, min(8192, int(limit))), think=think,
                        temperature=0.7 if temperature is None else float(temperature),
-                       top_p=0.9 if top_p is None else float(top_p), abliterated=abliterated)
+                       top_p=0.9 if top_p is None else float(top_p), abliterated=abliterated, may_draw=True)
         try:
             for piece in reply:
                 emit(piece)
@@ -181,6 +193,8 @@ def converse(r, emit, stopped, abliterated):
                     return
         finally:
             reply.close()
+        if U.wants_picture:
+            return True
         if U.cut_off:
             emit("\n\n*(Stopped at the length limit. Say \"continue\" for more.)*")
 
@@ -294,7 +308,10 @@ class Handler(BaseHTTPRequestHandler):
         if asks_for_loras(last_text(messages)):
             return put({"content": lora_help(installed_loras(), LORA_FOLDER)})
         if mode.startswith("chat"):
-            return converse(r, lambda t: put({"content": t}), stopped, mode == "chat-abl")
+            if not converse(r, lambda t: put({"content": t}), stopped, mode == "chat-abl") or stopped():
+                return
+            mode = "edit" if latest_images(messages) else "draw"
+            put({"reasoning_content": "Editing the picture...\n" if mode == "edit" else "Drawing the picture...\n"})
         text, imgs = chat(mode, messages)
         names = [save(i) for i in imgs]
         caption = "  \n".join(f"*{n}*" for n in names)  # also lets a follow-up edit find the image

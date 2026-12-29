@@ -22,8 +22,9 @@ screenshots, and swap (which is on the encrypted system disk).
   768x768, or up to 18 while other programs are busy. Z-Image is much faster and better at text.
 - The Image button uses Z-Image to generate and FLUX.2 klein to edit, without progress. Its
   Stop does not cancel the drawing.
-- `sensenova-chat` is an ordinary chat that can see images, up to about 16K tokens. Replies
-  start without thinking.
+- `sensenova-chat` is a chat that can see images, up to about 16K tokens. Replies start without
+  thinking. Ask for a picture or a change to one and it makes it. Once a chat has a picture, such
+  requests edit the latest one; for a new picture use a new chat or `sensenova-draw`.
 - `sensenova-chat-abl` is the same chat with most refusals removed. Switching between the two in
   one conversation makes the next reply slower, as the history is read again.
 - `sensenova-chat`, `-chat-abl`, `-draw`, `-edit`, `-ask` and `-tutorial` are one model. Edit and ask use the attached
