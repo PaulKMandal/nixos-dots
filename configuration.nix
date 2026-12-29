@@ -339,6 +339,12 @@ in
 
   # For mounting removable media (often needed with Thunar + gvfs):
   services.udisks2.enable = true;
+  # vault-mount unlocks the vault with the YubiKey. Without this, udiskie and Thunar see
+  # its encrypted image appear and ask for a password too.
+  services.udev.extraRules = ''
+    SUBSYSTEM=="block", KERNEL=="loop*", ATTR{loop/backing_file}=="/home/nix/Documents/vault.img", ENV{UDISKS_IGNORE}="1"
+    SUBSYSTEM=="block", ENV{DM_NAME}=="vault", ENV{UDISKS_IGNORE}="1"
+  '';
 
   # Authorization prompts (mounting, etc.):
   security.polkit.enable = true;
