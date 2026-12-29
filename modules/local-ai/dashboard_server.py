@@ -7,7 +7,7 @@ Passes requests on to sd-server, and follows each new job itself until its resul
 so closing the tab loses nothing. Meanwhile it keeps one request open through llama-swap,
 which stops llama-swap from unloading the dashboard for being idle or for another model.
 """
-import base64, ctypes, http.client, json, os, re, signal, socket, subprocess, sys, threading, time, urllib.request, uuid
+import base64, collections, ctypes, http.client, json, os, re, signal, socket, subprocess, sys, threading, time, urllib.request, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -24,6 +24,28 @@ def free_port():
 
 
 SD = free_port()
+ERRORS = collections.deque(maxlen=50)  # (time, text) of sd-server's recent error lines
+
+
+def follow_log(pipe):
+    for line in pipe:
+        print(line, end="", flush=True)
+        if m := re.match(r"(?:\x1b\[\w*)*\[E\] (.*?)(?: --- \S+:\d+)?\s*$", line):
+            ERRORS.append((time.time(), m[1][:300]))
+    os._exit(1)  # sd-server ended; llama-swap starts a new pair
+
+
+def explain(data, since):
+    """sd-server answers bad requests with "invalid generation parameters" and only logs why."""
+    time.sleep(0.2)  # its log line can arrive just after the answer
+    reasons = list(dict.fromkeys(text for t, text in ERRORS if t >= since))
+    try:
+        error = json.loads(data)
+    except ValueError:
+        return data
+    if reasons and isinstance(error.get("error"), str):
+        error["error"] += ": " + "; ".join(reasons)
+    return json.dumps(error).encode()
 
 
 def folder():
@@ -104,7 +126,7 @@ class Handler(BaseHTTPRequestHandler):
                 entry["done"].wait()
             return self.send(200 if entry else 404, "application/json",
                              json.dumps({k: v for k, v in (entry or {}).items() if k != "done"}).encode())
-        c = http.client.HTTPConnection("127.0.0.1", SD)
+        c, start = http.client.HTTPConnection("127.0.0.1", SD), time.time()
         try:
             skip = ("connection", "content-length", "accept-encoding", "transfer-encoding")
             c.request(self.command, self.path, body, {k: v for k, v in self.headers.items() if k.lower() not in skip})
@@ -117,6 +139,8 @@ class Handler(BaseHTTPRequestHandler):
             SAVED[job] = {"done": threading.Event(), "files": [], "folder": folder()}
             threading.Thread(target=follow, args=(job, SAVED[job]), daemon=True).start()
             threading.Thread(target=hold, args=(job,), daemon=True).start()
+        if self.command == "POST" and r.status >= 400:
+            data = explain(data, start)
         self.send(r.status, r.getheader("Content-Type", "application/octet-stream"), data)
 
     do_GET = do_HEAD = do_POST = do_PUT = do_DELETE = do_OPTIONS = handle_any
@@ -125,7 +149,8 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     child = subprocess.Popen([*sys.argv[2:], "--listen-ip", "127.0.0.1", "--listen-port", str(SD)],
-                             preexec_fn=lambda: ctypes.CDLL(None).prctl(1, signal.SIGKILL))
-    threading.Thread(target=lambda: (child.wait(), os._exit(1)), daemon=True).start()
+                             preexec_fn=lambda: ctypes.CDLL(None).prctl(1, signal.SIGKILL),
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    threading.Thread(target=follow_log, args=(child.stdout,), daemon=True).start()
     signal.signal(signal.SIGTERM, lambda *a: (child.terminate(), os._exit(0)))
     ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()

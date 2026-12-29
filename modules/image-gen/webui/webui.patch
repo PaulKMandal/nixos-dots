@@ -1,5 +1,5 @@
 diff --git a/src/App.vue b/src/App.vue
-index 5d03734..4e7bd23 100644
+index 5d03734..8132a07 100644
 --- a/src/App.vue
 +++ b/src/App.vue
 @@ -16,13 +16,14 @@ import StatusChip from "./components/StatusChip.vue";
@@ -49,7 +49,39 @@ index 5d03734..4e7bd23 100644
              ...(mode === "video" ? { video_frames: videoLength.frames, fps: videoLength.fps } : {}),
              lora: loras.value.filter((item) => !loraInactiveReason(item)),
              preview_mode: previewMode.value,
-@@ -1067,7 +1078,7 @@ onBeforeUnmount(() => {
+@@ -745,7 +756,14 @@ function removeLora(index: number): void {
+ 
+ async function assignImages(target: ImageTarget, files: FileList): Promise<void> {
+     const readDimensions = generationMode.value === "image" && (target === "init_image" || target === "ref_images");
+-    const images = await filesToImageEntries(files, readDimensions);
++    let images: ImageEntry[];
++    try {
++        images = await filesToImageEntries(files, readDimensions);
++    } catch (error) {
++        setMessage(error instanceof Error ? error.message : String(error), "error");
++        return;
++    }
++    clearMessage();
+     if (!images.length) {
+         return;
+     }
+@@ -766,7 +784,14 @@ function removeCollectionImage(target: "ref_images" | "control_frames", index: n
+ 
+ async function replaceCollectionImage(target: "ref_images" | "control_frames", image: ImageEntry, files: FileList): Promise<void> {
+     if (!files.length) return;
+-    const [replacement] = await filesToImageEntries([files[0]], generationMode.value === "image" && target === "ref_images");
++    let replacement: ImageEntry;
++    try {
++        [replacement] = await filesToImageEntries([files[0]], generationMode.value === "image" && target === "ref_images");
++    } catch (error) {
++        setMessage(error instanceof Error ? error.message : String(error), "error");
++        return;
++    }
++    clearMessage();
+     const index = form[target].indexOf(image);
+     if (replacement && index >= 0) form[target].splice(index, 1, replacement);
+ }
+@@ -1067,7 +1092,7 @@ onBeforeUnmount(() => {
                      </div>
  
                      <div class="canvas-overlays">
@@ -58,7 +90,7 @@ index 5d03734..4e7bd23 100644
                          <div v-else-if="currentJob?.error?.message" class="status-message status-message--error stage-message" role="alert">{{ currentJob.error.message }}</div>
  
                          <div v-if="currentImages.length > 1" class="thumb-row">
-@@ -1082,6 +1093,7 @@ onBeforeUnmount(() => {
+@@ -1082,6 +1107,7 @@ onBeforeUnmount(() => {
                      <GenerationProgress v-if="currentJob" :job="currentJob" :now="nowMilliseconds">
                          <template #actions>
                              <div class="stage-actions">
@@ -133,3 +165,89 @@ index ba533a5..ae22eb8 100644
  export function submitImageJob(baseUrl: string, body: unknown): Promise<Job> {
      return fetchJson<Job>(baseUrl, "/sdcpp/v1/img_gen", {
          method: "POST",
+diff --git a/src/lib/images.ts b/src/lib/images.ts
+index e184b21..2876a62 100644
+--- a/src/lib/images.ts
++++ b/src/lib/images.ts
+@@ -9,52 +9,42 @@ export function readFileAsDataUrl(file: File): Promise<string> {
+     });
+ }
+ 
+-function jpegDimensions(bytes: ArrayBuffer): ImageEntry["dimensions"] {
+-    const data = new DataView(bytes);
+-    let offset = 2;
+-    while (offset + 3 < data.byteLength && data.getUint8(offset++) === 0xff) {
+-        while (offset < data.byteLength && data.getUint8(offset) === 0xff) offset++;
+-        if (offset + 2 >= data.byteLength) return;
+-        const marker = data.getUint8(offset++);
+-        if (marker === 0xda || marker === 0xd9) return;
+-        const length = data.getUint16(offset);
+-        if (length < 2 || offset + length > data.byteLength) return;
+-        if (length >= 8 && (marker === 0xc0 || marker === 0xc1 || marker === 0xc2)) {
+-            const width = data.getUint16(offset + 5);
+-            const height = data.getUint16(offset + 3);
+-            return width && height ? { width, height } : undefined;
+-        }
+-        offset += length;
+-    }
+-}
++// About what the image models are made for. Bigger pictures only take far longer.
++const MAX_PIXELS = 1024 * 1024;
+ 
+-async function imageDimensions(file: File, dataUrl: string): Promise<ImageEntry["dimensions"]> {
+-    if (dataUrl.startsWith("/9j/", dataUrl.indexOf(",") + 1)) {
+-        // JPEG frame dimensions match the server's decoder before any EXIF rotation.
+-        const dimensions = await file.arrayBuffer().then(jpegDimensions, () => undefined);
+-        if (dimensions) return dimensions;
+-    }
+-    return new Promise((resolve) => {
++// The server reads few formats and ignores camera rotation, so let the browser open the picture
++// and hand over an upright PNG of a sensible size.
++async function toUsablePng(file: File): Promise<{ dataUrl: string; dimensions: { width: number; height: number } }> {
++    const url = URL.createObjectURL(file);
++    try {
+         const image = new Image();
+-        image.onload = () => {
+-            const { naturalWidth: width, naturalHeight: height } = image;
+-            resolve(width && height ? { width, height } : undefined);
+-        };
+-        image.onerror = () => resolve(undefined);
+-        image.src = dataUrl;
+-    });
++        image.src = url;
++        try {
++            await image.decode();
++        } catch {
++            const kind = file.name.includes(".") ? file.name.split(".").pop()!.toUpperCase() : file.type || "unknown";
++            throw new Error(`Cannot open "${file.name}" (${kind}). Save it as JPEG or PNG and add it again.`);
++        }
++        const scale = Math.min(1, Math.sqrt(MAX_PIXELS / (image.naturalWidth * image.naturalHeight)));
++        const width = Math.max(1, Math.round(image.naturalWidth * scale));
++        const height = Math.max(1, Math.round(image.naturalHeight * scale));
++        const canvas = document.createElement("canvas");
++        canvas.width = width;
++        canvas.height = height;
++        const context = canvas.getContext("2d")!;
++        context.imageSmoothingQuality = "high";
++        context.drawImage(image, 0, 0, width, height);
++        return { dataUrl: canvas.toDataURL("image/png"), dimensions: { width, height } };
++    } finally {
++        URL.revokeObjectURL(url);
++    }
+ }
+ 
+ export async function filesToImageEntries(fileList: FileList | File[], readDimensions = false): Promise<ImageEntry[]> {
+     const files = Array.from(fileList || []);
+     return Promise.all(files.map(async (file) => {
+-        const dataUrl = await readFileAsDataUrl(file);
+-        return {
+-            name: file.name,
+-            type: file.type || "image/png",
+-            dataUrl,
+-            dimensions: readDimensions ? await imageDimensions(file, dataUrl) : undefined,
+-        };
++        const { dataUrl, dimensions } = await toUsablePng(file);
++        return { name: file.name, type: "image/png", dataUrl, dimensions: readDimensions ? dimensions : undefined };
+     }));
+ }
+ 

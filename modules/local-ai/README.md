@@ -46,7 +46,8 @@ screenshots, and swap (which is on the encrypted system disk).
 
 This is the stable-diffusion.cpp web UI from `../image-gen`, run by llama-swap so that it shares
 the GPU limit. Pick a "Ready:" recipe under the model button. To edit a picture, use FLUX.2 klein
-and add it as a reference image. Your own models in the vault are listed under `my/`.
+and add it as a reference image
+(JPEG, PNG, WebP or AVIF, not HEIC; big ones are shrunk to about 1 megapixel). Your own models in the vault are listed under `my/`.
 
 Opening it can unload an idle chat model. It stays up when idle, but frees its model's memory after 5
 minutes. Loading a large chat model can stop it, never while it is drawing; the page starts it again
