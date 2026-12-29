@@ -57,6 +57,15 @@ While drawing, the chat and the dashboard show the time so far and the average p
 average leaves out the first step, which includes loading. The dashboard's Details button shows
 the times, model files, settings, the seed used, the prompt sent and the saved file.
 
+Picking a model sets its recommended steps, CFG and sampler. If you change them, the page says what
+the model recommends, with a button to go back.
+
+While a picture is drawn you see it take shape. Closing or reloading the page changes nothing: it
+shows the same job again. If the dashboard itself stops halfway (another model needed the memory, a
+crash, a power cut), it draws the picture again by itself, with the same seed, from step 1. Until the
+result is saved, the request and the picture after each step are in `images/unfinished/`. Cancelled
+and failed jobs leave their step pictures there; delete them when you like.
+
 ## Saved pictures
 
 Every finished picture is saved by itself, from the chat, the Image button and the dashboard, even

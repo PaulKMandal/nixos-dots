@@ -61,6 +61,11 @@ def is_klein_9b(path):
     return bool(re.search(r"(?<!\d)9b", path.name, re.I))
 
 
+def is_base(path):
+    """The klein versions that were not distilled need more steps and real guidance."""
+    return bool(re.search(r"(?<![a-z])base(?![a-z])", path.name, re.I)) and not re.search(r"turbo|distill|lightning|[48]-?steps?", path.name, re.I)
+
+
 recipe_dir = Path(data) / "dashboard/recipes"
 recipe_dir.mkdir(parents=True, exist_ok=True)
 for old in recipe_dir.glob("05-my-*.json"):
@@ -77,6 +82,8 @@ def add_recipe(path, name, like, big):
     r["models"]["diffusion_model"] = "diffusion_models/my/" + path.relative_to(Path(data) / "models").as_posix()
     if big:
         r["models"]["llm"] = "text_encoders/Qwen3-8B-Q8_0.gguf"
+    if like == "02-flux-klein-edit" and is_base(path):
+        r["defaults"].update(steps=20, cfg_scale=4)
     (recipe_dir / (r["id"] + ".json")).write_text(json.dumps(r))
 
 

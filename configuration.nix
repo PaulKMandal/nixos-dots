@@ -336,6 +336,12 @@ in
   # Mount/trash/network integration + thumbnails:
   services.gvfs.enable = true;
   services.tumbler.enable = true;
+  # Its helper once unpacked a big animated picture into 80 GB of RAM and all the swap. With a
+  # limit, such a file just gets no preview.
+  systemd.user.services.tumblerd = {
+    overrideStrategy = "asDropin";
+    serviceConfig = { MemoryMax = "3G"; MemorySwapMax = "0"; OOMPolicy = "continue"; };
+  };
 
   # For mounting removable media (often needed with Thunar + gvfs):
   services.udisks2.enable = true;

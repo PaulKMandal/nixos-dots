@@ -1,5 +1,5 @@
 diff --git a/src/App.vue b/src/App.vue
-index 5d03734..67d8839 100644
+index 5d03734..880f89f 100644
 --- a/src/App.vue
 +++ b/src/App.vue
 @@ -16,13 +16,16 @@ import StatusChip from "./components/StatusChip.vue";
@@ -7,7 +7,7 @@ index 5d03734..67d8839 100644
  import ImageCompare from "./components/ImageCompare.vue";
  import DglWorkspace from "./components/DglWorkspace.vue";
 -import { cancelJob, getCapabilities, getJob, readServerApiKey, saveServerApiKey, submitImageJob, submitVideoJob } from "./lib/api";
-+import { cancelJob, getCapabilities, getJob, getSaved, readServerApiKey, saveServerApiKey, submitImageJob, submitVideoJob } from "./lib/api";
++import { cancelJob, getCapabilities, getJob, getLatestJob, getSaved, readServerApiKey, saveServerApiKey, submitImageJob, submitVideoJob } from "./lib/api";
  import { applyRecipeDefaults, buildRequestBodyForMode, createBlankForm, formFromCapabilities } from "./lib/form";
  import { availableCacheModes, featuresForMode, supportsEta, supportsFlowShift, usesSCM } from "./lib/generation-features";
  import { assignImageEntries, clearImageEntries, filesToImageEntries, removeImageEntry } from "./lib/images";
@@ -20,12 +20,19 @@ index 5d03734..67d8839 100644
  import { useTheme } from "./lib/theme";
  import { useMediaInput } from "./lib/media-input";
  import { usePromptEnhancement } from "./lib/prompt-enhancement";
-@@ -98,11 +101,15 @@ const modelSelection = ref<Record<string, string>>({});
+@@ -93,16 +96,21 @@ const serviceOnline = ref(false);
+ const capabilities = ref<Capabilities | null>(null);
+ const selectedRecipe = ref<Recipe | null>(null);
+ const dimensionMultiple = computed(() => sizeMultiple(selectedRecipe.value?.size_multiple));
+-const applyRecipeDefaultsOnSelect = createStoredRef<boolean>("sdcpp-webui-apply-recipe-defaults", true, (value: unknown) => typeof value === "boolean" ? value : true);
++// Not remembered: once off, every later model would silently get the generic 20 steps.
++const applyRecipeDefaultsOnSelect = ref(true);
+ const modelSelection = ref<Record<string, string>>({});
  const modelSelectionComplete = ref(false);
  const defaultModelConfigured = computed(() => Boolean(capabilities.value?.model?.name));
  const currentJob = ref<Job | null>(null);
 +const jobTiming = useJobTiming(currentJob);
-+const submittedJob = ref<Submitted | null>(null);
++const submittedJob = createStoredRef<Submitted | null>("sdcpp-webui-last-submitted", null, (value: any) => value?.jobId && value.request ? value : null);
  const selectedOutputIndex = ref(0);
  const comparisonIndex = ref<number | null>(0);
  const submittedComparison = ref<{ jobId: string; initialImage: string | null; referenceImages: string[] } | null>(null);
@@ -36,7 +43,43 @@ index 5d03734..67d8839 100644
  const statusTone = ref("");
  const cancelling = ref(false);
  let pollVersion = 0;
-@@ -629,6 +636,15 @@ async function pollJob(id: string): Promise<void> {
+@@ -451,7 +459,12 @@ function selectRecipe(recipe: Recipe, refreshCurrent = true): void {
+             for (const key of ["width", "height", "video_frames", "fps", "strength"] as const) form[key] = defaults[key];
+             deepAssign(form.sample_params, defaults.sample_params);
+             deepAssign(form.high_noise_sample_params, defaults.high_noise_sample_params);
++            applyRecipeDefaults(form, capabilities.value.runtime.runtime_recipe.defaults);
+         } else {
++            // Start clean, or what this model leaves open would stay as the last model had it.
++            const blank = createBlankForm();
++            deepAssign(form.sample_params, blank.sample_params);
++            deepAssign(form.high_noise_sample_params, blank.high_noise_sample_params);
+             applyRecipeDefaults(form, recipe.defaults);
+         }
+     }
+@@ -460,6 +473,22 @@ function selectRecipe(recipe: Recipe, refreshCurrent = true): void {
+     if (!useSelectedRecipe.value && refreshCurrent) void refreshCapabilities(true);
+ }
+ 
++const notRecommended = computed(() => {
++    const d = selectedRecipe.value?.defaults;
++    if (!d) return "";
++    const sample = form.sample_params;
++    const wrong: string[] = [];
++    if (d.steps !== undefined && !fixedSigmaSteps.value && Number(sample.sample_steps) !== d.steps) wrong.push(`${d.steps} steps (now ${sample.sample_steps})`);
++    if (d.cfg_scale !== undefined && Number(sample.guidance.txt_cfg) !== d.cfg_scale) wrong.push(`CFG ${d.cfg_scale} (now ${sample.guidance.txt_cfg})`);
++    if (d.sampling_method !== undefined && sample.sample_method !== d.sampling_method) wrong.push(`sampler ${d.sampling_method} (now ${sample.sample_method})`);
++    return wrong.join(", ");
++});
++
++function useRecommended(): void {
++    applyRecipeDefaultsOnSelect.value = true;
++    if (selectedRecipe.value) selectRecipe(selectedRecipe.value, false);
++}
++
+ let capabilitiesRequest = 0;
+ 
+ async function refreshCapabilities(preserveMessage = false): Promise<void> {
+@@ -629,6 +658,15 @@ async function pollJob(id: string): Promise<void> {
          if (currentStatus.value === "completed") {
              setMessage(currentJob.value?.kind === "vid_gen" ? "Video generation completed." : "Image generation completed.", "success");
              notifyJobFinished("completed", currentJob.value?.kind || null);
@@ -52,7 +95,7 @@ index 5d03734..67d8839 100644
              return;
          }
          if (currentStatus.value === "cancelled") {
-@@ -672,6 +688,7 @@ async function generate(): Promise<void> {
+@@ -672,6 +710,7 @@ async function generate(): Promise<void> {
          const request = buildRequestBodyForMode(mode, {
              ...form,
              ...size,
@@ -60,7 +103,7 @@ index 5d03734..67d8839 100644
              ...(mode === "video" ? { video_frames: videoLength.frames, fps: videoLength.fps } : {}),
              lora: loras.value.filter((item) => !loraInactiveReason(item)),
              preview_mode: previewMode.value,
-@@ -683,6 +700,18 @@ async function generate(): Promise<void> {
+@@ -683,6 +722,18 @@ async function generate(): Promise<void> {
          } else if (presetSigmaSteps.value) {
              request.sample_params.custom_sigmas = [];
          }
@@ -79,7 +122,7 @@ index 5d03734..67d8839 100644
          await ensureNotificationPermission();
          clearMessage();
          startElapsedTimer();
-@@ -699,6 +728,7 @@ async function generate(): Promise<void> {
+@@ -699,6 +750,7 @@ async function generate(): Promise<void> {
          } : null;
          const ratio = Number(request.width) / Number(request.height);
          submittedAspectRatio.value = Number.isFinite(ratio) && ratio > 0 ? ratio : 1;
@@ -87,7 +130,7 @@ index 5d03734..67d8839 100644
          currentJob.value = job;
          await pollJob(currentJob.value.id);
      } catch (error) {
-@@ -745,7 +775,14 @@ function removeLora(index: number): void {
+@@ -745,7 +797,14 @@ function removeLora(index: number): void {
  
  async function assignImages(target: ImageTarget, files: FileList): Promise<void> {
      const readDimensions = generationMode.value === "image" && (target === "init_image" || target === "ref_images");
@@ -103,7 +146,7 @@ index 5d03734..67d8839 100644
      if (!images.length) {
          return;
      }
-@@ -766,7 +803,14 @@ function removeCollectionImage(target: "ref_images" | "control_frames", index: n
+@@ -766,7 +825,14 @@ function removeCollectionImage(target: "ref_images" | "control_frames", index: n
  
  async function replaceCollectionImage(target: "ref_images" | "control_frames", image: ImageEntry, files: FileList): Promise<void> {
      if (!files.length) return;
@@ -119,16 +162,44 @@ index 5d03734..67d8839 100644
      const index = form[target].indexOf(image);
      if (replacement && index >= 0) form[target].splice(index, 1, replacement);
  }
-@@ -1067,7 +1111,7 @@ onBeforeUnmount(() => {
+@@ -894,8 +960,23 @@ onMounted(() => {
+     refreshNotificationPermission();
+     window.addEventListener("paste", onPaste);
+     refreshCapabilities();
++    void reattach();
+ });
+ 
++async function reattach(): Promise<void> {
++    const id = await getLatestJob(baseUrl.value);
++    if (!id || currentJob.value || submitting.value) return;
++    try {
++        const job = await getJob(baseUrl.value, id);
++        if (currentJob.value || submitting.value) return;
++        const request = submittedJob.value?.jobId === id ? submittedJob.value.request : null;
++        if (request?.width && request?.height) submittedAspectRatio.value = request.width / request.height;
++        startElapsedTimer();
++        currentJob.value = job;
++        await pollJob(id);
++    } catch { /* no longer known */ }
++}
++
+ onBeforeUnmount(() => {
+     stopPolling();
+     stopElapsedTimer();
+@@ -1067,7 +1148,11 @@ onBeforeUnmount(() => {
                      </div>
  
                      <div class="canvas-overlays">
 -                        <div v-if="statusMessage && statusTone !== 'success'" class="status-message stage-message" role="status" :class="statusTone === 'error' ? 'status-message--error' : ''">{{ statusMessage }}</div>
++                        <div v-if="notRecommended" class="status-message stage-message recommended-note" role="status">
++                            This model recommends {{ notRecommended }}.
++                            <button class="btn-ghost" type="button" @click="useRecommended">Use recommended</button>
++                        </div>
 +                        <div v-if="statusMessage && !['success', 'saved'].includes(statusTone)" class="status-message stage-message" role="status" :class="statusTone === 'error' ? 'status-message--error' : ''">{{ statusMessage }}</div>
                          <div v-else-if="currentJob?.error?.message" class="status-message status-message--error stage-message" role="alert">{{ currentJob.error.message }}</div>
  
                          <div v-if="currentImages.length > 1" class="thumb-row">
-@@ -1079,9 +1123,10 @@ onBeforeUnmount(() => {
+@@ -1079,9 +1164,10 @@ onBeforeUnmount(() => {
                  </div>
  
                  <div class="stage-footer">
@@ -140,7 +211,7 @@ index 5d03734..67d8839 100644
                                  <select v-if="comparisonInputs && comparisonInputs.referenceImages.length > 1" v-model="comparisonIndex"
                                      class="btn-ghost stage-compare-select" aria-label="Comparison reference image">
                                      <option :value="null">Result</option>
-@@ -1340,32 +1385,7 @@ onBeforeUnmount(() => {
+@@ -1340,32 +1426,7 @@ onBeforeUnmount(() => {
                  <form method="dialog"><button class="btn-ghost" autofocus>Close</button></form>
              </div>
              <div v-if="currentJob" class="generation-details__body">
@@ -245,7 +316,7 @@ index ef6ec69..d12d8c3 100644
                  <button class="composer-chip" type="button" aria-label="Aspect Ratio and Resolution" :aria-expanded="activePanel === 'resolution'" aria-controls="composer-panel" @click="open('resolution', $event)"><span class="toolbar-ratio" aria-hidden="true"></span>{{ aspectLabel(size, sizeMultiple) }} · {{ sizeError ? 'Custom size' : `${size.width} × ${size.height}` }} <ChevronIcon class="composer-chevron" /></button>
                  <button class="composer-chip composer-chip--sample" type="button" :title="samplingTitle" :aria-label="`Sample & Guidance. ${samplingTitle}`" :aria-expanded="activePanel === 'sample'" aria-controls="composer-panel" @click="open('sample', $event)"><span class="composer-chip__summary">{{ samplingSummary }}</span><ChevronIcon class="composer-chevron" /></button>
 diff --git a/src/lib/api.ts b/src/lib/api.ts
-index ba533a5..ae22eb8 100644
+index ba533a5..9c62721 100644
 --- a/src/lib/api.ts
 +++ b/src/lib/api.ts
 @@ -78,6 +78,15 @@ export function mediaViewUrl(root: string, path: string, revision = 0): string {
@@ -264,6 +335,22 @@ index ba533a5..ae22eb8 100644
  export function submitImageJob(baseUrl: string, body: unknown): Promise<Job> {
      return fetchJson<Job>(baseUrl, "/sdcpp/v1/img_gen", {
          method: "POST",
+@@ -98,6 +107,15 @@ export function submitVideoJob(baseUrl: string, body: unknown): Promise<Job> {
+     });
+ }
+ 
++// The job being drawn, or else the last one, so that a reloaded page can show it.
++export async function getLatestJob(baseUrl: string): Promise<string> {
++    try {
++        return (await fetchJson<{ id?: string }>(baseUrl, "/latest-job")).id || "";
++    } catch {
++        return ""; // plain sd-server
++    }
++}
++
+ export function getJob<T extends ProgressJob = Job>(baseUrl: string, id: string, signal?: AbortSignal): Promise<T> {
+     return fetchJson<T>(baseUrl, `/sdcpp/v1/jobs/${encodeURIComponent(id)}`, { cache: "no-store", signal });
+ }
 diff --git a/src/lib/images.ts b/src/lib/images.ts
 index e184b21..2876a62 100644
 --- a/src/lib/images.ts
