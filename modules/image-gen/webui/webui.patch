@@ -1,8 +1,16 @@
 diff --git a/src/App.vue b/src/App.vue
-index 5d03734..880f89f 100644
+index 5d03734..6635679 100644
 --- a/src/App.vue
 +++ b/src/App.vue
-@@ -16,13 +16,16 @@ import StatusChip from "./components/StatusChip.vue";
+@@ -1,6 +1,7 @@
+ <script setup lang="ts">
+ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, toRef, watch } from "vue";
+ 
++import MaskEditor from "./components/MaskEditor.vue";
+ import PromptComposer from "./components/PromptComposer.vue";
+ import PromptEnhancementSettings from "./components/PromptEnhancementSettings.vue";
+ import ReferenceInputs from "./components/ReferenceInputs.vue";
+@@ -16,13 +17,17 @@ import StatusChip from "./components/StatusChip.vue";
  import GenerationProgress from "./components/GenerationProgress.vue";
  import ImageCompare from "./components/ImageCompare.vue";
  import DglWorkspace from "./components/DglWorkspace.vue";
@@ -14,13 +22,14 @@ index 5d03734..880f89f 100644
  import { createStoredRef, normalizePollIntervalMs, normalizePreviewInterval } from "./lib/settings";
  import { getNotificationPermission, isNotificationSupported, requestNotificationPermission, sendBrowserNotification } from "./lib/notifications";
  import { useLoraSelection } from "./lib/lora-selection";
-+import { applyStyle, currentStyle } from "./lib/styles";
++import { applyStyle, currentStyle, styleLora } from "./lib/styles";
 +import { useJobTiming } from "./lib/timing";
++import { withoutMetadata } from "./lib/clean";
 +import JobDetails, { type Submitted } from "./components/JobDetails.vue";
  import { useTheme } from "./lib/theme";
  import { useMediaInput } from "./lib/media-input";
  import { usePromptEnhancement } from "./lib/prompt-enhancement";
-@@ -93,16 +96,21 @@ const serviceOnline = ref(false);
+@@ -93,23 +98,29 @@ const serviceOnline = ref(false);
  const capabilities = ref<Capabilities | null>(null);
  const selectedRecipe = ref<Recipe | null>(null);
  const dimensionMultiple = computed(() => sizeMultiple(selectedRecipe.value?.size_multiple));
@@ -43,7 +52,48 @@ index 5d03734..880f89f 100644
  const statusTone = ref("");
  const cancelling = ref(false);
  let pollVersion = 0;
-@@ -451,7 +459,12 @@ function selectRecipe(recipe: Recipe, refreshCurrent = true): void {
+ const form = reactive<GenerationForm>(createBlankForm());
+ const useGeneratedSigmas = ref(false);
+ const followInputSize = ref(true);
+-const enhancement = usePromptEnhancement(toRef(form, "prompt"), generationMode);
++const enhancement = usePromptEnhancement(toRef(form, "prompt"), generationMode,
++    () => generationMode.value === "image" ? (form.ref_images[0] || form.init_image)?.dataUrl : undefined);
+ const videoConstraints = computed(() => selectedRecipe.value?.video_constraints);
+ const videoLength = reactive(useVideoLength(form, videoConstraints));
+ const composer = ref<InstanceType<typeof PromptComposer> | null>(null);
+@@ -129,7 +140,15 @@ const modelName = computed(() => {
+ 
+ const supportedModes = computed(() => capabilities.value?.supported_modes || []);
+ const useSelectedRecipe = computed(() => selectedRecipe.value?.source === "builtin" || selectedRecipe.value?.source === "user");
+-const loras = useLoraSelection(baseUrl, computed(() => useSelectedRecipe.value ? selectedRecipe.value?.id : capabilities.value?.runtime?.recipe ?? capabilities.value?.runtime?.runtime_recipe?.id));
++const presetLoras = ref<FormLoraEntry[]>([]);
++// The part of the first picture that may change (MaskEditor.vue); forgotten when that picture goes.
++const marking = ref(false);
++const marks = ref<{ source: string; mask: string } | null>(null);
++const markable = computed(() => generationMode.value === "image" && generationFeatures.value?.mask_image
++    ? ((generationFeatures.value.ref_images && form.ref_images[0]) || form.init_image)?.dataUrl : undefined);
++const area = computed(() => marks.value && marks.value.source === markable.value ? marks.value : null);
++const asImage = (dataUrl: string) => ({ name: "area.png", type: "image/png", dataUrl });
++const loras = useLoraSelection(baseUrl, computed(() => useSelectedRecipe.value ? selectedRecipe.value?.id : capabilities.value?.runtime?.recipe ?? capabilities.value?.runtime?.runtime_recipe?.id), presetLoras);
+ const recipeMode = computed<GenerationMode>(() => {
+     if (useSelectedRecipe.value && selectedRecipe.value) {
+         return selectedRecipe.value.defaults?.video_frames !== undefined ? "video" : "image";
+@@ -174,6 +193,14 @@ const sampleScheduler = computed({
+     },
+ });
+ const availableLoras = computed(() => capabilities.value?.loras || []);
++// "Preset LoRA: name 0.7" in the description of a recipe (dashboard.nix).
++watch([selectedRecipe, availableLoras], () => {
++    const found = [...(selectedRecipe.value?.description || "").matchAll(/Preset LoRA: ([\w.-]+) ([\d.]+)/g)].flatMap(([, name, strength]) => {
++        const file = availableLoras.value.find((l) => l.path.endsWith(`/${name}.safetensors`));
++        return file ? [{ path: file.path, multiplier: Number(strength), is_high_noise: false }] : [];
++    });
++    if (JSON.stringify(found) !== JSON.stringify(presetLoras.value)) presetLoras.value = found;
++}, { immediate: true });
+ const generationFeatures = computed<GenerationFeatures>(() => {
+     const declared = useSelectedRecipe.value ? selectedRecipe.value?.effective_features : capabilities.value?.generation_features;
+     const features = { ...declared };
+@@ -451,7 +478,12 @@ function selectRecipe(recipe: Recipe, refreshCurrent = true): void {
              for (const key of ["width", "height", "video_frames", "fps", "strength"] as const) form[key] = defaults[key];
              deepAssign(form.sample_params, defaults.sample_params);
              deepAssign(form.high_noise_sample_params, defaults.high_noise_sample_params);
@@ -56,7 +106,7 @@ index 5d03734..880f89f 100644
              applyRecipeDefaults(form, recipe.defaults);
          }
      }
-@@ -460,6 +473,22 @@ function selectRecipe(recipe: Recipe, refreshCurrent = true): void {
+@@ -460,6 +492,22 @@ function selectRecipe(recipe: Recipe, refreshCurrent = true): void {
      if (!useSelectedRecipe.value && refreshCurrent) void refreshCapabilities(true);
  }
  
@@ -79,7 +129,16 @@ index 5d03734..880f89f 100644
  let capabilitiesRequest = 0;
  
  async function refreshCapabilities(preserveMessage = false): Promise<void> {
-@@ -629,6 +658,15 @@ async function pollJob(id: string): Promise<void> {
+@@ -548,7 +596,7 @@ async function openEnhancementSettings(): Promise<void> {
+     composer.value?.close();
+     settingsOpen.value = true;
+     await nextTick();
+-    document.getElementById("enhance-base-url")?.focus();
++    document.getElementById(enhancement.isLocal ? "enhance-local-model" : "enhance-base-url")?.focus();
+ }
+ 
+ function stopPolling(): void {
+@@ -629,6 +677,15 @@ async function pollJob(id: string): Promise<void> {
          if (currentStatus.value === "completed") {
              setMessage(currentJob.value?.kind === "vid_gen" ? "Video generation completed." : "Image generation completed.", "success");
              notifyJobFinished("completed", currentJob.value?.kind || null);
@@ -95,15 +154,27 @@ index 5d03734..880f89f 100644
              return;
          }
          if (currentStatus.value === "cancelled") {
-@@ -672,6 +710,7 @@ async function generate(): Promise<void> {
+@@ -668,12 +725,18 @@ async function generate(): Promise<void> {
+     if (invalidSize) { setMessage(invalidSize, "error"); return; }
+     if (mode === "video" && videoLength.error) { setMessage(videoLength.error, "error"); return; }
+     submitting.value = true;
++    const marked = area.value;
++    const forStyle = mode === "image" ? styleLora(currentStyle.value, selectedRecipe.value?.description?.match(/LoRAs: ([\w.-]+)\//)?.[1], availableLoras.value) : undefined;
+     try {
          const request = buildRequestBodyForMode(mode, {
              ...form,
              ...size,
-+            ...(mode === "image" ? { prompt: applyStyle(form.prompt, currentStyle.value, Boolean(generationFeatures.value?.ref_images && form.ref_images.length)) } : {}),
++            ...(mode === "image" ? { prompt: applyStyle(form.prompt, currentStyle.value, Boolean(generationFeatures.value?.ref_images && form.ref_images.length), forStyle?.start) } : {}),
++            // The model sees the whole picture as the reference, but only draws inside the mark.
++            ...(marked ? { init_image: asImage(marked.source), mask_image: asImage(marked.mask), strength: 1 } : {}),
              ...(mode === "video" ? { video_frames: videoLength.frames, fps: videoLength.fps } : {}),
-             lora: loras.value.filter((item) => !loraInactiveReason(item)),
+-            lora: loras.value.filter((item) => !loraInactiveReason(item)),
++            lora: [...loras.value.filter((item) => !loraInactiveReason(item)),
++                ...(forStyle ? [{ path: forStyle.path, multiplier: forStyle.strength, is_high_noise: false }] : [])],
              preview_mode: previewMode.value,
-@@ -683,6 +722,18 @@ async function generate(): Promise<void> {
+             preview_interval: normalizePreviewInterval(previewInterval.value),
+         }, generationFeatures.value);
+@@ -683,6 +746,18 @@ async function generate(): Promise<void> {
          } else if (presetSigmaSteps.value) {
              request.sample_params.custom_sigmas = [];
          }
@@ -113,7 +184,7 @@ index 5d03734..880f89f 100644
 +            recipe: selectedRecipe.value?.name || modelName.value,
 +            files: { ...modelSelection.value },
 +            style: mode === "image" ? currentStyle.value?.name || "" : "",
-+            inputs: [request.init_image && "init image", form.mask_image && request.init_image && "mask",
++            inputs: [marked ? "marked area" : request.init_image && "init image", !marked && form.mask_image && request.init_image && "mask",
 +                request.ref_images?.length && `${request.ref_images.length} reference image${request.ref_images.length > 1 ? "s" : ""}`].filter(Boolean).join(", "),
 +            // Without the pictures themselves, which are large.
 +            request: { ...request, init_image: Boolean(request.init_image), mask_image: undefined, ref_images: undefined, control_image: undefined, ip_adapter_image: undefined },
@@ -122,7 +193,7 @@ index 5d03734..880f89f 100644
          await ensureNotificationPermission();
          clearMessage();
          startElapsedTimer();
-@@ -699,6 +750,7 @@ async function generate(): Promise<void> {
+@@ -699,6 +774,7 @@ async function generate(): Promise<void> {
          } : null;
          const ratio = Number(request.width) / Number(request.height);
          submittedAspectRatio.value = Number.isFinite(ratio) && ratio > 0 ? ratio : 1;
@@ -130,7 +201,7 @@ index 5d03734..880f89f 100644
          currentJob.value = job;
          await pollJob(currentJob.value.id);
      } catch (error) {
-@@ -745,7 +797,14 @@ function removeLora(index: number): void {
+@@ -745,7 +821,14 @@ function removeLora(index: number): void {
  
  async function assignImages(target: ImageTarget, files: FileList): Promise<void> {
      const readDimensions = generationMode.value === "image" && (target === "init_image" || target === "ref_images");
@@ -146,7 +217,7 @@ index 5d03734..880f89f 100644
      if (!images.length) {
          return;
      }
-@@ -766,7 +825,14 @@ function removeCollectionImage(target: "ref_images" | "control_frames", index: n
+@@ -766,7 +849,14 @@ function removeCollectionImage(target: "ref_images" | "control_frames", index: n
  
  async function replaceCollectionImage(target: "ref_images" | "control_frames", image: ImageEntry, files: FileList): Promise<void> {
      if (!files.length) return;
@@ -162,7 +233,33 @@ index 5d03734..880f89f 100644
      const index = form[target].indexOf(image);
      if (replacement && index >= 0) form[target].splice(index, 1, replacement);
  }
-@@ -894,8 +960,23 @@ onMounted(() => {
+@@ -817,6 +907,25 @@ function downloadSelected(): void {
+     link.remove();
+ }
+ 
++// A copy to share: no prompt, settings or file names inside, and a file name that says nothing.
++function exportClean(): void {
++    if (!selectedImage.value) return;
++    try {
++        const data = atob(selectedImage.value.slice(selectedImage.value.indexOf(",") + 1));
++        const { bytes, type, extension } = withoutMetadata(Uint8Array.from(data, (c) => c.charCodeAt(0)));
++        const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type }));
++        const link = document.createElement("a");
++        link.href = url;
++        link.download = `picture.${extension}`;
++        document.body.appendChild(link);
++        link.click();
++        link.remove();
++        window.setTimeout(() => URL.revokeObjectURL(url), 60000);
++    } catch (error) {
++        setMessage(`Not exported: ${error instanceof Error ? error.message : error}.`, "error");
++    }
++}
++
+ function openLightbox(src: string | null | undefined = previewImageSrc.value, alt = "Expanded image"): void {
+     if (!src) {
+         return;
+@@ -894,8 +1003,23 @@ onMounted(() => {
      refreshNotificationPermission();
      window.addEventListener("paste", onPaste);
      refreshCapabilities();
@@ -186,7 +283,7 @@ index 5d03734..880f89f 100644
  onBeforeUnmount(() => {
      stopPolling();
      stopElapsedTimer();
-@@ -1067,7 +1148,11 @@ onBeforeUnmount(() => {
+@@ -1067,7 +1191,11 @@ onBeforeUnmount(() => {
                      </div>
  
                      <div class="canvas-overlays">
@@ -199,7 +296,7 @@ index 5d03734..880f89f 100644
                          <div v-else-if="currentJob?.error?.message" class="status-message status-message--error stage-message" role="alert">{{ currentJob.error.message }}</div>
  
                          <div v-if="currentImages.length > 1" class="thumb-row">
-@@ -1079,9 +1164,10 @@ onBeforeUnmount(() => {
+@@ -1079,9 +1207,10 @@ onBeforeUnmount(() => {
                  </div>
  
                  <div class="stage-footer">
@@ -211,7 +308,33 @@ index 5d03734..880f89f 100644
                                  <select v-if="comparisonInputs && comparisonInputs.referenceImages.length > 1" v-model="comparisonIndex"
                                      class="btn-ghost stage-compare-select" aria-label="Comparison reference image">
                                      <option :value="null">Result</option>
-@@ -1340,32 +1426,7 @@ onBeforeUnmount(() => {
+@@ -1090,7 +1219,8 @@ onBeforeUnmount(() => {
+                                 <button v-else-if="comparisonInputs" class="btn-ghost stage-compare-button" type="button" :aria-pressed="comparisonIndex !== null"
+                                     @click="comparisonIndex = comparisonIndex === null ? 0 : null">Compare</button>
+                                 <button class="btn-ghost" type="button" aria-haspopup="dialog" @click="generationDetails?.showModal()">Details</button>
+-                                <button v-if="downloadableSrc" class="btn-secondary" type="button" @click="downloadSelected">Download</button>
++                                <button v-if="downloadableSrc" class="btn-secondary" type="button" title="The file as saved, with the prompt, settings and model file names inside" @click="downloadSelected">Download</button>
++                                <button v-if="selectedImage" class="btn-secondary" type="button" title="Same picture without the prompt, settings and model file names" @click="exportClean">Export without metadata</button>
+                             </div>
+                         </template>
+                     </GenerationProgress>
+@@ -1108,7 +1238,7 @@ onBeforeUnmount(() => {
+                 @resize="setGenerationSize" @follow-input-size="followInputSize = true" @generate="generate" @cancel="cancelCurrentJob"
+                 @dragover="onReferenceDragover" @drop="onReferenceDrop">
+                 <template #inputs>
+-                    <ReferenceInputs :form="form" :mode="generationMode" :features="generationFeatures"
++                    <ReferenceInputs :form="form" :mode="generationMode" :features="generationFeatures" :can-mark="Boolean(markable)" :marked="Boolean(area)" @mark="marking = true" @unmark="marks = null"
+                         @select-image="assignImages" @clear-image="clearImage" @remove-image="removeCollectionImage" @replace-image="replaceCollectionImage" @preview="openImageEntry"
+                         @select-media="(kind, files) => kind === 'video' ? videoInput.select(files) : audioInput.select(files)"
+                         @clear-media="kind => kind === 'video' ? videoInput.clear() : audioInput.clear()" @preview-media="sectionState.referenceMedia = true; composer?.openMore($event)" />
+@@ -1334,38 +1464,14 @@ onBeforeUnmount(() => {
+                 </template>
+             </PromptComposer>
+         </main>
++        <MaskEditor v-if="marking && markable" :image="markable" :mask="area?.mask" @apply="(mask) => { marks = { source: markable!, mask }; marking = false; }" @clear="marks = null; marking = false" @close="marking = false" />
+         <dialog ref="generationDetails" class="generation-details" aria-labelledby="generation-details-title">
+             <div class="generation-details__header">
+                 <h2 id="generation-details-title">Generation details</h2>
                  <form method="dialog"><button class="btn-ghost" autofocus>Close</button></form>
              </div>
              <div v-if="currentJob" class="generation-details__body">
@@ -315,6 +438,102 @@ index ef6ec69..d12d8c3 100644
                  <button v-if="hasLoras" class="composer-chip" type="button" :aria-expanded="activePanel === 'lora'" aria-controls="composer-panel" @click="open('lora', $event)">LoRA<span v-if="loraCount"> · {{ loraCount }}</span></button>
                  <button class="composer-chip" type="button" aria-label="Aspect Ratio and Resolution" :aria-expanded="activePanel === 'resolution'" aria-controls="composer-panel" @click="open('resolution', $event)"><span class="toolbar-ratio" aria-hidden="true"></span>{{ aspectLabel(size, sizeMultiple) }} · {{ sizeError ? 'Custom size' : `${size.width} × ${size.height}` }} <ChevronIcon class="composer-chevron" /></button>
                  <button class="composer-chip composer-chip--sample" type="button" :title="samplingTitle" :aria-label="`Sample & Guidance. ${samplingTitle}`" :aria-expanded="activePanel === 'sample'" aria-controls="composer-panel" @click="open('sample', $event)"><span class="composer-chip__summary">{{ samplingSummary }}</span><ChevronIcon class="composer-chevron" /></button>
+diff --git a/src/components/PromptEnhancementSettings.vue b/src/components/PromptEnhancementSettings.vue
+index d28e0b3..67bed27 100644
+--- a/src/components/PromptEnhancementSettings.vue
++++ b/src/components/PromptEnhancementSettings.vue
+@@ -1,9 +1,10 @@
+ <script setup lang="ts">
+-import { nextTick, ref, watch } from "vue";
++import { nextTick, onMounted, ref, watch } from "vue";
+ import type { PromptEnhancement } from "../lib/prompt-enhancement";
+ 
+ const props = defineProps<{ enhancement: PromptEnhancement }>();
+ const namingPreset = ref(false);
++onMounted(() => props.enhancement.findModels());
+ const newPresetName = ref("");
+ const nameInput = ref<HTMLInputElement | null>(null);
+ const saveButton = ref<HTMLButtonElement | null>(null);
+@@ -36,16 +37,25 @@ watch(() => props.enhancement.activePresetId, () => {
+     <fieldset id="prompt-enhancement-settings" class="settings__group">
+         <legend>Prompt Enhancement</legend>
+         <div class="settings__grid">
++            <div v-if="enhancement.isLocal" class="field--full">
++                <label for="enhance-local-model">Model</label>
++                <select id="enhance-local-model" v-model="enhancement.model">
++                    <option value="">Prompt writer (small, stays next to the image model)</option>
++                    <option v-for="item in enhancement.localModels" :key="item.id" :value="item.id">{{ item.name }}</option>
++                    <option v-if="enhancement.model && !enhancement.localModels.some(item => item.id === enhancement.model)" :value="enhancement.model">{{ enhancement.model }} (not installed)</option>
++                </select>
++                <span class="hint">Runs on this computer. It also sees the picture you edit. The bigger models write better but take longer to load, and may unload the image model.</span>
++            </div>
+             <div class="field--full">
+                 <label for="enhance-base-url">API Base URL</label>
+-                <input id="enhance-base-url" v-model="enhancement.baseUrl" type="url" placeholder="https://your-api.example/v1" spellcheck="false" />
++                <input id="enhance-base-url" v-model="enhancement.baseUrl" type="url" :placeholder="enhancement.hasLocal ? 'Empty: use the models on this computer' : 'https://your-api.example/v1'" spellcheck="false" />
+                 <span class="hint">Use an OpenAI-compatible API base URL including its version path, or the full /chat/completions URL.</span>
+             </div>
+-            <div class="field">
++            <div v-if="!enhancement.isLocal" class="field">
+                 <label for="enhance-api-key">API Key</label>
+                 <input id="enhance-api-key" v-model="enhancement.apiKey" type="password" autocomplete="off" placeholder="Optional for local APIs" />
+             </div>
+-            <div class="field">
++            <div v-if="!enhancement.isLocal" class="field">
+                 <label for="enhance-model">Model</label>
+                 <input id="enhance-model" v-model="enhancement.model" placeholder="Model ID from your provider" spellcheck="false" />
+             </div>
+@@ -57,6 +67,7 @@ watch(() => props.enhancement.activePresetId, () => {
+             <div class="field--full">
+                 <label for="enhance-preset">Preset (optional)</label>
+                 <select id="enhance-preset" :value="enhancement.activePresetId" @change="enhancement.selectPreset(($event.target as HTMLSelectElement).value)">
++                    <option value="auto">Automatic (its own rules for edits and for new pictures)</option>
+                     <option value="">Custom (no preset)</option>
+                     <option v-for="preset in enhancement.presets" :key="preset.id" :value="preset.id">{{ preset.name || 'Untitled preset' }}</option>
+                 </select>
+@@ -78,7 +89,7 @@ watch(() => props.enhancement.activePresetId, () => {
+                 </div>
+             </div>
+         </div>
+-        <p class="hint">The current system prompt and API settings, including the API key, are saved in this browser automatically. Presets are saved only with the buttons above. Enhance sends your prompt and current system prompt directly to this API. The provider must allow browser requests (CORS).</p>
++        <p class="hint">The current system prompt and API settings, including the API key, are saved in this browser automatically. Presets are saved only with the buttons above. Enhance sends your prompt and current system prompt directly to this API. Pictures only go to the models on this computer. Another provider must allow browser requests (CORS).</p>
+     </fieldset>
+ </template>
+ 
+diff --git a/src/components/ReferenceInputs.vue b/src/components/ReferenceInputs.vue
+index 9334de4..114909c 100644
+--- a/src/components/ReferenceInputs.vue
++++ b/src/components/ReferenceInputs.vue
+@@ -7,7 +7,7 @@ import type { GenerationFeatures, GenerationForm, GenerationMode, ImageEntry, Im
+ type InputTarget = ImageTarget | "ref_videos" | "ref_audios";
+ interface InputItem { target: InputTarget; label: string; kind: "image" | "video" | "audio"; multiple?: boolean; }
+ 
+-const props = defineProps<{ form: GenerationForm; mode: GenerationMode; features: GenerationFeatures }>();
++const props = defineProps<{ form: GenerationForm; mode: GenerationMode; features: GenerationFeatures; canMark?: boolean; marked?: boolean }>();
+ const emit = defineEmits<{
+     (event: "selectImage", target: ImageTarget, files: FileList): void;
+     (event: "clearImage", target: ImageTarget): void;
+@@ -17,6 +17,8 @@ const emit = defineEmits<{
+     (event: "selectMedia", kind: "video" | "audio", files: FileList): void;
+     (event: "clearMedia", kind: "video" | "audio"): void;
+     (event: "previewMedia", trigger: MouseEvent): void;
++    (event: "mark"): void;
++    (event: "unmark"): void;
+ }>();
+ const dragging = ref<InputTarget | null>(null);
+ const expanded = createStoredRef<boolean>("sdcpp-webui-reference-inputs-expanded", true, (value: unknown) => value !== false);
+@@ -161,6 +163,11 @@ function remove(input: InputItem, index: number): void {
+                     <input :ref="(element) => { if (element) fileInputs[input.target] = element as HTMLInputElement; else delete fileInputs[input.target]; }" type="file" :accept="`${input.kind}/*`" :multiple="input.multiple" :aria-label="`Upload ${input.label}`" hidden @change="pick(input, $event)" />
+                 </div>
+             </div>
++            <div v-if="canMark" class="reference-inputs__area">
++                <button class="btn-secondary" type="button" @click="emit('mark')">{{ marked ? "Change the marked area" : "Edit only part of the picture" }}</button>
++                <template v-if="marked"><span class="hint" role="status">Only the marked area of picture 1 will change.</span>
++                    <button class="btn-ghost" type="button" @click="emit('unmark')">Edit all of it</button></template>
++            </div>
+         </div>
+     </div>
+ </template>
 diff --git a/src/lib/api.ts b/src/lib/api.ts
 index ba533a5..9c62721 100644
 --- a/src/lib/api.ts
@@ -352,10 +571,10 @@ index ba533a5..9c62721 100644
      return fetchJson<T>(baseUrl, `/sdcpp/v1/jobs/${encodeURIComponent(id)}`, { cache: "no-store", signal });
  }
 diff --git a/src/lib/images.ts b/src/lib/images.ts
-index e184b21..2876a62 100644
+index e184b21..8c907af 100644
 --- a/src/lib/images.ts
 +++ b/src/lib/images.ts
-@@ -9,52 +9,42 @@ export function readFileAsDataUrl(file: File): Promise<string> {
+@@ -9,52 +9,48 @@ export function readFileAsDataUrl(file: File): Promise<string> {
      });
  }
  
@@ -379,6 +598,7 @@ index e184b21..2876a62 100644
 -}
 +// About what the image models are made for. Bigger pictures only take far longer.
 +const MAX_PIXELS = 1024 * 1024;
++const SIZE_STEP = 32;
  
 -async function imageDimensions(file: File, dataUrl: string): Promise<ImageEntry["dimensions"]> {
 -    if (dataUrl.startsWith("/9j/", dataUrl.indexOf(",") + 1)) {
@@ -407,15 +627,20 @@ index e184b21..2876a62 100644
 +            const kind = file.name.includes(".") ? file.name.split(".").pop()!.toUpperCase() : file.type || "unknown";
 +            throw new Error(`Cannot open "${file.name}" (${kind}). Save it as JPEG or PNG and add it again.`);
 +        }
-+        const scale = Math.min(1, Math.sqrt(MAX_PIXELS / (image.naturalWidth * image.naturalHeight)));
-+        const width = Math.max(1, Math.round(image.naturalWidth * scale));
-+        const height = Math.max(1, Math.round(image.naturalHeight * scale));
++        // Trim a few pixels at the edges to a size the models can draw. Otherwise the picture is
++        // stretched to that size, which bends people slightly and makes edits drift.
++        const { naturalWidth, naturalHeight } = image;
++        const scale = Math.min(1, Math.sqrt(MAX_PIXELS / (naturalWidth * naturalHeight)));
++        const fit = (value: number): number => Math.max(64, Math.round(value * scale / SIZE_STEP) * SIZE_STEP);
++        const width = fit(naturalWidth);
++        const height = fit(naturalHeight);
++        const cover = Math.max(width / naturalWidth, height / naturalHeight);
 +        const canvas = document.createElement("canvas");
 +        canvas.width = width;
 +        canvas.height = height;
 +        const context = canvas.getContext("2d")!;
 +        context.imageSmoothingQuality = "high";
-+        context.drawImage(image, 0, 0, width, height);
++        context.drawImage(image, (width - naturalWidth * cover) / 2, (height - naturalHeight * cover) / 2, naturalWidth * cover, naturalHeight * cover);
 +        return { dataUrl: canvas.toDataURL("image/png"), dimensions: { width, height } };
 +    } finally {
 +        URL.revokeObjectURL(url);
@@ -436,4 +661,210 @@ index e184b21..2876a62 100644
 +        return { name: file.name, type: "image/png", dataUrl, dimensions: readDimensions ? dimensions : undefined };
      }));
  }
+ 
+diff --git a/src/lib/lora-selection.ts b/src/lib/lora-selection.ts
+index b018961..710669c 100644
+--- a/src/lib/lora-selection.ts
++++ b/src/lib/lora-selection.ts
+@@ -2,7 +2,7 @@ import { type Ref, computed, ref, watch } from "vue";
+ import { createStoredRef } from "./settings";
+ import type { FormLoraEntry } from "./types";
+ 
+-export function useLoraSelection(baseUrl: Ref<string>, recipeId: Ref<string | undefined>): Ref<FormLoraEntry[]> {
++export function useLoraSelection(baseUrl: Ref<string>, recipeId: Ref<string | undefined>, preset: Ref<FormLoraEntry[]>): Ref<FormLoraEntry[]> {
+     const saved = createStoredRef<Record<string, FormLoraEntry[]>>("sdcpp-webui-lora-selections", {}, (value: unknown) => {
+         if (value && typeof value === "object" && !Array.isArray(value) && Object.values(value).every((entries) =>
+             Array.isArray(entries) && entries.every((entry) => entry && typeof entry.path === "string" &&
+@@ -18,9 +18,10 @@ export function useLoraSelection(baseUrl: Ref<string>, recipeId: Ref<string | un
+     const entries = ref<FormLoraEntry[]>([]);
+     let currentScope = "";
+ 
+-    watch(scope, (key) => {
++    // The recipe's own LoRAs, until the user changes the list for that recipe.
++    watch([scope, preset], ([key]) => {
+         currentScope = "";
+-        entries.value = (saved.value[key] || []).map((entry) => ({ ...entry }));
++        entries.value = (saved.value[key] || preset.value).map((entry) => ({ ...entry }));
+         currentScope = key;
+     }, { immediate: true, flush: "sync" });
+ 
+diff --git a/src/lib/prompt-enhancement-api.ts b/src/lib/prompt-enhancement-api.ts
+index 3856192..c2e5f08 100644
+--- a/src/lib/prompt-enhancement-api.ts
++++ b/src/lib/prompt-enhancement-api.ts
+@@ -4,6 +4,21 @@ export interface PromptEnhancementRequest {
+     model: string;
+     systemPrompt: string;
+     prompt: string;
++    image?: string; // data URL of the picture to edit
++    local?: boolean; // this computer's own chat models
++    schema?: object;
++    form?: object; // have the model fill in this form (enhance.json) about the picture
++}
++
++interface EditForm { kind: string; people: { who: string; top: string; sleeves: string; below: string }[]; change: string; keep: string; }
++
++// Small models describe the old pose along with the new one, so for a pose take the user's own words.
++// Naming everybody's outfit keeps the image model from mixing them up.
++export function writeEdit(wish: string, form: EditForm): string {
++    const sentence = (text: string) => { const t = text.trim().replace(/\.+$/, ""); return t ? `${t[0].toUpperCase()}${t.slice(1)}.` : ""; };
++    const outfits = ["pose", "contact"].includes(form.kind) && form.people.length > 1 ? form.people.map((p) =>
++        sentence(`${p.who.trim()} wears ${[p.top, p.sleeves, p.below].map((x) => x.trim()).filter((x) => x && !/^(none|n\/a|not visible|not seen)$/i.test(x)).join(", ")}`)) : [];
++    return [form.kind === "pose" ? `${/^change (the|his|her|their) pose/i.test(wish.trim()) ? "" : "Change the pose: "}${wish.trim().replace(/\.+$/, "")}.` : sentence(form.change), ...outfits, sentence(form.keep)].filter(Boolean).join(" ");
+ }
+ 
+ export function chatCompletionsUrl(baseUrl: string): string {
+@@ -32,6 +47,18 @@ function checkFinishReason(reason: unknown): void {
+ }
+ 
+ export async function enhancePrompt(request: PromptEnhancementRequest, signal: AbortSignal, onText: (text: string) => void): Promise<void> {
++    if (request.form) {
++        let answer = "";
++        await enhancePrompt({ ...request, form: undefined, schema: request.form, prompt: `What the user wants: ${request.prompt}` }, signal, (text) => { answer = text; });
++        let form: EditForm;
++        try {
++            form = JSON.parse(answer.slice(answer.indexOf("{"), answer.lastIndexOf("}") + 1));
++            onText(writeEdit(request.prompt, form));
++        } catch {
++            throw new Error("The model did not answer as asked. Try again, or choose another model in Settings.");
++        }
++        return;
++    }
+     const headers: Record<string, string> = { "Content-Type": "application/json", Accept: "text/event-stream" };
+     if (request.apiKey.trim()) headers.Authorization = `Bearer ${request.apiKey.trim()}`;
+     const response = await fetch(chatCompletionsUrl(request.baseUrl), {
+@@ -43,9 +70,15 @@ export async function enhancePrompt(request: PromptEnhancementRequest, signal: A
+             model: request.model.trim(),
+             messages: [
+                 { role: "system", content: request.systemPrompt },
+-                { role: "user", content: request.prompt },
++                { role: "user", content: request.image ? [
++                    { type: "image_url", image_url: { url: request.image } },
++                    { type: "text", text: request.prompt },
++                ] : request.prompt },
+             ],
+             stream: true,
++            // Thinking first would take minutes and does not improve a prompt much.
++            ...(request.schema ? { temperature: 0.2, response_format: { type: "json_schema", json_schema: { name: "edit", strict: true, schema: request.schema } } } : {}),
++            ...(request.local ? { chat_template_kwargs: { enable_thinking: false } } : {}),
+         }),
+     });
+     if (!response.ok) {
+@@ -95,7 +128,9 @@ export async function enhancePrompt(request: PromptEnhancementRequest, signal: A
+         const content = choice?.delta?.content;
+         if (typeof content === "string" && content) {
+             text += content;
+-            onText(text);
++            // Some models think anyway.
++            const answer = text.replace(/^\s*<think>[\s\S]*?(<\/think>\s*|$)/, "");
++            if (answer) onText(answer);
+         }
+     }
+ 
+diff --git a/src/lib/prompt-enhancement.ts b/src/lib/prompt-enhancement.ts
+index 6988133..c8e46d9 100644
+--- a/src/lib/prompt-enhancement.ts
++++ b/src/lib/prompt-enhancement.ts
+@@ -1,6 +1,11 @@
+ import { computed, onBeforeUnmount, reactive, ref, watch, type Ref } from "vue";
+ import { createStoredRef } from "./settings";
+ import { enhancePrompt } from "./prompt-enhancement-api";
++import rules from "../enhance.json";
++
++// When llama-swap serves this page, its chat models are next door.
++const localBase = window.location.pathname.includes("/upstream/") ? `${window.location.origin}/v1` : "";
++const localModel = "prompt-writer";
+ 
+ interface PromptPreset {
+     id: string;
+@@ -22,22 +27,38 @@ function normalizePresets(value: unknown): PromptPreset[] {
+     return defaultPresets;
+ }
+ 
+-export function usePromptEnhancement(prompt: Ref<string>, mode: Ref<string>) {
++export function usePromptEnhancement(prompt: Ref<string>, mode: Ref<string>, picture: () => string | undefined) {
+     const storedString = (key: string, fallback = "") => createStoredRef(`sdcpp-webui-enhance-${key}`, fallback,
+         (value: unknown) => typeof value === "string" ? value : fallback);
+     const baseUrl = storedString("base-url");
+     const apiKey = storedString("api-key");
+     const model = storedString("model");
+     const presets = createStoredRef<PromptPreset[]>("sdcpp-webui-enhance-presets", defaultPresets, normalizePresets);
+-    const activePresetId = storedString("preset", "default");
++    const activePresetId = storedString("rules", localBase ? "auto" : "default");
++    const automatic = computed(() => activePresetId.value === "auto");
++    const isLocal = computed(() => Boolean(localBase) && !baseUrl.value.trim());
++    const localModels = ref<{ id: string; name: string }[]>([]);
++    // Every model listed here can see pictures.
++    async function findModels(): Promise<void> {
++        if (!localBase) return;
++        try {
++            const list = (await (await fetch(`${localBase}/models`)).json()).data as any[];
++            localModels.value = list.filter((m) => m.meta?.llamaswap?.writes_prompts).map((m) => ({ id: m.id, name: m.name || m.id }));
++        } catch {
++            localModels.value = [];
++        }
++    }
+     const activePreset = computed(() => presets.value.find(item => item.id === activePresetId.value));
+     const storedSystemPrompt = createStoredRef<string | null>("sdcpp-webui-enhance-system-prompt", null,
+         (value: unknown) => typeof value === "string" ? value : null);
+     if (storedSystemPrompt.value === null) storedSystemPrompt.value = activePreset.value?.prompt ?? defaultPresets[0].prompt;
+-    const systemPrompt = computed({ get: () => storedSystemPrompt.value ?? "", set: (value: string) => { storedSystemPrompt.value = value; } });
+-    if (!activePreset.value) activePresetId.value = "";
++    const systemPrompt = computed({
++        get: () => automatic.value ? (picture() ? rules.edit : rules.new) : storedSystemPrompt.value ?? "",
++        set: (value: string) => { if (automatic.value) activePresetId.value = ""; storedSystemPrompt.value = value; },
++    });
++    if (!activePreset.value && !automatic.value) activePresetId.value = "";
+     const presetModified = computed(() => Boolean(activePreset.value && activePreset.value.prompt !== systemPrompt.value));
+-    const configured = computed(() => Boolean(baseUrl.value.trim() && model.value.trim() && systemPrompt.value.trim()));
++    const configured = computed(() => Boolean((isLocal.value || (baseUrl.value.trim() && model.value.trim())) && systemPrompt.value.trim()));
+     const enhancing = ref(false);
+     const error = ref("");
+     const original = ref<string | null>(null);
+@@ -47,6 +68,7 @@ export function usePromptEnhancement(prompt: Ref<string>, mode: Ref<string>) {
+ 
+     function selectPreset(id: string): void {
+         const preset = presets.value.find(item => item.id === id);
++        if (id === "auto") { activePresetId.value = "auto"; return; }
+         activePresetId.value = preset?.id ?? "";
+         if (preset) systemPrompt.value = preset.prompt;
+     }
+@@ -104,11 +126,14 @@ export function usePromptEnhancement(prompt: Ref<string>, mode: Ref<string>) {
+         controller = current;
+         enhancing.value = true;
+         let timedOut = false;
+-        const timeout = window.setTimeout(() => { timedOut = true; current.abort(); }, 120_000);
++        const timeout = window.setTimeout(() => { timedOut = true; current.abort(); }, 300_000); // a big model has to load first
+         try {
+             await enhancePrompt({
+-                baseUrl: baseUrl.value, apiKey: apiKey.value, model: model.value,
+-                systemPrompt: systemPrompt.value, prompt: source,
++                baseUrl: isLocal.value ? localBase : baseUrl.value, apiKey: isLocal.value ? "" : apiKey.value,
++                model: isLocal.value ? model.value.trim() || localModel : model.value,
++                systemPrompt: systemPrompt.value, prompt: source, local: isLocal.value,
++                form: automatic.value && isLocal.value && picture() ? rules.form : undefined,
++                image: isLocal.value ? picture() : undefined, // pictures never go to another computer
+             }, current.signal, text => {
+                 if (controller !== current || current.signal.aborted) return;
+                 original.value = source;
+@@ -140,7 +165,7 @@ export function usePromptEnhancement(prompt: Ref<string>, mode: Ref<string>) {
+ 
+     return reactive({
+         baseUrl, apiKey, model, systemPrompt, presets, activePresetId, activePreset, presetModified, configured,
+-        enhancing, error, canRestore, selectPreset, savePreset, updatePreset, removePreset, enhance, cancel, restore,
++        enhancing, error, canRestore, automatic, isLocal, localModel, localModels, findModels, hasLocal: Boolean(localBase), selectPreset, savePreset, updatePreset, removePreset, enhance, cancel, restore,
+     });
+ }
+ 
+diff --git a/src/studio.css b/src/studio.css
+index b5230c2..f4c16ce 100644
+--- a/src/studio.css
++++ b/src/studio.css
+@@ -238,6 +238,7 @@
+     .reference-input__item:hover .reference-input__replace,
+     .reference-input__item:focus-within .reference-input__replace { opacity: 1; pointer-events: auto; }
+ }
++.reference-inputs__area { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+ .reference-input__status { display: block; font-size: 10px; line-height: 14px; color: var(--muted); }
+ .reference-input__status--error { color: var(--danger); }
  

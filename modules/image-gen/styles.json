@@ -25,8 +25,8 @@
   {"id": "childrens-book", "name": "Children's book", "group": "Drawing", "text": "a warm children's book illustration, soft shapes, gentle colours, hand-drawn charm"},
   {"id": "blueprint", "name": "Blueprint", "group": "Drawing", "text": "a technical blueprint, white lines on blue paper, measured construction lines"},
 
-  {"id": "anime", "name": "Anime", "group": "Cartoon", "text": "a modern anime illustration, clean line work, cel shading, vivid colours"},
-  {"id": "retro-anime", "name": "90s anime", "group": "Cartoon", "text": "a 1990s anime film still, hand-painted cel, muted colours, slight film grain"},
+  {"id": "anime", "name": "Anime", "group": "Cartoon", "text": "a modern anime illustration, clean line work, cel shading, vivid colours", "loras": {"qwen-image-2.1": {"strength": 1}}},
+  {"id": "retro-anime", "name": "90s anime", "group": "Cartoon", "text": "a 1990s anime film still, hand-painted cel, muted colours, slight film grain", "loras": {"flux-klein-9b": {"strength": 1, "start": "Retro anime style."}}},
   {"id": "manga", "name": "Manga", "group": "Cartoon", "text": "a black and white manga panel, screentone shading, dynamic ink lines"},
   {"id": "comic-book", "name": "Comic book", "group": "Cartoon", "text": "an American comic book panel, bold ink outlines, halftone dots, strong flat colours"},
   {"id": "cartoon", "name": "Cartoon", "group": "Cartoon", "text": "a bright 2D cartoon, thick outlines, simple exaggerated shapes, flat colours"},

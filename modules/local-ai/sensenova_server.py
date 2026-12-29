@@ -148,7 +148,16 @@ def split_prompt(prompt, editing=False, loras=None, folder=None):
     prompt, chosen = take_loras(prompt, installed_loras() if loras is None else loras, folder or LORA_FOLDER)
     prompt, style = take_style(prompt)
     prompt, size, seed = options(" " + prompt)
-    return apply_style(prompt, style, editing) if style else prompt, size, seed, chosen
+    if not style:
+        return prompt, size, seed, chosen
+    prompt = apply_style(prompt, style, editing)
+    # Some models draw a style better with a LoRA, see ../image-gen/webui/styles.ts.
+    lora, file = style.get("loras", {}).get((folder or "").rsplit("/", 1)[-1]), (loras or {}).get(f"style-{style['id']}")
+    if lora and file:
+        chosen.append((file, lora["strength"]))
+        if prompt and lora.get("start"):
+            prompt = f"{lora['start']} {prompt}"
+    return prompt, size, seed, chosen
 
 
 PICTURE = r"[a-z0-9.-]+-\d{8}-\d{6}-[0-9a-f]{6}"  # file name of a picture made here

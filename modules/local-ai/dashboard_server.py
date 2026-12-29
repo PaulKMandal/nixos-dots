@@ -16,7 +16,11 @@ import base64, collections, ctypes, http.client, json, os, random, re, shutil, s
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from names import Names
+
 OUT = Path(sys.argv[1])
+NAMES = Names(OUT.parent)
+PROMPTS = ("prompt", "negative_prompt")
 SWAP = os.environ.get("SWAP_URL")
 JOBS = "/sdcpp/v1/jobs/"
 WORK = OUT / "unfinished"
@@ -55,6 +59,18 @@ def explain(data, since):
     if reasons and isinstance(error.get("error"), str):
         error["error"] += ": " + "; ".join(reasons)
     return json.dumps(error).encode()
+
+
+def translate(data, back=False):
+    """File names in sd-server's JSON to the names the page should show, or back."""
+    try:
+        value = json.loads(data)
+        if not back and isinstance(value, dict) and isinstance(value.get("loras"), list):  # name the new ones
+            paths = [str(l.get("path", "")) for l in value["loras"] if isinstance(l, dict)]
+            NAMES.add([f"loras/{p.split('/')[0]}/{Path(p).stem}" for p in paths if "/" in p])
+        return json.dumps(NAMES.swap_all(value, back, PROMPTS)).encode()
+    except (ValueError, OSError):
+        return data
 
 
 def folder():
@@ -214,6 +230,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, "application/json", json.dumps({"id": (running or list(SAVED) or [""])[0 if running else -1]}).encode())
         c, start = http.client.HTTPConnection("127.0.0.1", SD), time.time()
         starts = self.command == "POST" and re.fullmatch(r"/sdcpp/v1/(img|vid)_gen", self.path)
+        if self.command == "POST" and body:
+            body = translate(body, back=True)
         if starts and starts[1] == "img":
             body = with_previews(body)
         path, job = self.path, None
@@ -236,6 +254,8 @@ class Handler(BaseHTTPRequestHandler):
             data = data.replace(NOW[job].encode(), job.encode())
         if self.command == "POST" and r.status >= 400:
             data = explain(data, start)
+        if "json" in r.getheader("Content-Type", ""):
+            data = translate(data)
         self.send(r.status, r.getheader("Content-Type", "application/octet-stream"), data)
 
     do_GET = do_HEAD = do_POST = do_PUT = do_DELETE = do_OPTIONS = handle_any

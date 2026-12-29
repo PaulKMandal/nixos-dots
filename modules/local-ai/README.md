@@ -20,14 +20,15 @@ screenshots, and swap (which is on the encrypted system disk).
 
 - `orion` is TheDrummer's creative-writing fine-tune of Gemma 4 26B and can see images. About
   23-26 tokens/s, 25 GB. It thinks before it answers. Its model page states no licence.
-- `chroma`, `chroma-hd`, `z-image` and `z-image-abl` draw what you type. `flux-klein` and
-  `flux-klein-abl` edit the attached picture, or the last one in the chat. They show
-  progress, and Stop frees the GPU after the current step. `-abl` swaps in an abliterated
-  text encoder; on ordinary prompts the results are nearly the same.
+- `chroma`, `chroma-hd`, `z-image` and `z-image-abl` draw what you type. `qwen-edit`,
+  `qwen-2511`, `qwen-omni`, `flux-klein` and `flux-klein-9b` edit the attached picture, or the last
+  one in the chat; see "Editing pictures". They show progress, and Stop frees the GPU after the
+  current step. `z-image-abl` and `flux-klein-abl` swap in an abliterated text encoder; on
+  ordinary prompts the results are nearly the same.
 - Chroma has no safety tuning. Flash (`chroma`) takes about 2 minutes at 512x512, 3.5 at
   768x768 (default) and 5.5 at 1024x1024. `chroma-hd` looks better but takes about 9 minutes at
   768x768, or up to 18 while other programs are busy. Z-Image is much faster and better at text.
-- The Image button uses Z-Image to generate and FLUX.2 klein to edit, without progress. Its
+- The Image button uses Z-Image to generate and `qwen-2511-abl` to edit (about 5 minutes), without progress. Its
   Stop does not cancel the drawing.
 - `sensenova-chat` is a chat that can see images, up to about 16K tokens. Replies start without
   thinking. Ask for a picture or a change to one and it makes it. Once a chat has a picture, such
@@ -42,11 +43,44 @@ screenshots, and swap (which is on the encrypted system disk).
   These are patches (`llama-swap-*.patch`); if a llama-swap update breaks them, use the stock
   package in `package.nix` and turn `sendLoadingState` off.
 
+## Editing pictures
+
+| Chat model | Is | Time at 1 megapixel | Use it for |
+|---|---|---|---|
+| `qwen-2511` | Qwen-Image-Edit 2511 | 4.5-5 min | people: new poses, several people |
+| `qwen-2511-custom` | an uncensored retrained 2511 | 5-5.5 min | what 2511 was never taught |
+| `qwen-edit` | Qwen-Image 2.1 Turbo | 3.5-4 min | the same, a little less exact |
+| `qwen-omni` | a fine-tune of Qwen-Image 2.1 Turbo | 4 min | what the others were never taught |
+| `flux-klein-9b` | FLUX.2 klein 9B | 3-3.5 min | styles, clothes, hair; has the most LoRAs. First in the dashboard |
+| `flux-klein` | FLUX.2 klein 4B | 1.5-2 min | quick tries only |
+
+`qwen-2511-abl`, `qwen-edit-abl` and `flux-klein-abl` have an abliterated text encoder; the image
+model is the same, so use LoRAs for what it never learned. The dashboard has all but
+`flux-klein-abl`, as "Ready: ... (edit pictures)".
+
+This comes from 3 to 21 edits of generated pictures of people per model, one try each (2026-12-29).
+`qwen-2511-custom` had 3. All keep limbs in place when only colours or the style change. When two or three people take a new
+pose, both klein models tend to swap clothes and faces or add hands. The Qwen models' styles are weaker than klein's.
+
+Final check on nine new pictures (also anime, old black and white, from above, dark, wheelchairs), one try
+each, prompts written by Enhance: a klein 9B fine-tune got seven right, `qwen-omni` eight. With one to
+three people both were good. With six people klein left some seated, added one and gave some extra hands; Omni was right. With eight, both
+mixed up outfits, and only Omni did the new pose. So for more than three people use Omni.
+
+- Say what must stay: "Keep their faces, clothes and the background."
+- With several people, name each from left to right with the complete outfit, sleeves and trousers too. For a hug or a lift say where
+  each person's arms go. Enhance does both. With a klein 9B fine-tune this stopped swapped outfits in every try and made hugs readable;
+  8 steps helped a little at twice the time, another seed or 16-bit weights did not.
+- Keep the recommended steps and CFG. At 20 steps and CFG 7, klein 4B drew an extra hand and a fused
+  arm in a hug, and took ten times as long.
+- The result has the shape of your picture, trimmed by a few pixels to a multiple of 32.
+- 2511 and klein 4B are Apache-2.0; for `qwen-2511-custom` see its Civitai page (version 3194719). Qwen-Image 2.1 and klein 9B have non-commercial licenses.
+
 ## Image dashboard
 
 This is the stable-diffusion.cpp web UI from `../image-gen`, run by llama-swap so that it shares
-the GPU limit. Pick a "Ready:" recipe under the model button. To edit a picture, use FLUX.2 klein
-and add it as a reference image
+the GPU limit. Pick a "Ready:" recipe under the model button. To edit a picture, use one of the
+"edit pictures" recipes and add it as a reference image
 (JPEG, PNG, WebP or AVIF, not HEIC; big ones are shrunk to about 1 megapixel). Your own models in the vault are listed under `my/`.
 
 Opening it can unload an idle chat model. It stays up when idle, but frees its model's memory after 5
@@ -74,8 +108,51 @@ if the tab is closed while it is being drawn:
 - `ai-chat`: `~/Pictures/ai-chat` (a link to `~/.local/share/local-ai/images`)
 - `private-ai`: `~/Vault/private-ai/images`
 
+Pictures from the dashboard contain the prompt, settings, model file names and folders as hidden
+text, also when neutral names are on. Its **Export without metadata** button gives a copy without
+them, with the same pixels; **Download** gives the full file. Pictures from the chat's image models and the
+Image button have no such text. The original picture is never inside an edited one.
+
 Nothing there is ever deleted automatically. A drawing is lost only if it is stopped, or if
 `private-ai` itself is closed before it finishes.
+
+## Enhance
+
+**Enhance** in the dashboard rewrites a short prompt into a full one. It sees the reference picture,
+so "make them hug" becomes an instruction that names each person and where their arms go. "Restore
+original" undoes it. Settings, Prompt Enhancement: choose the model (the small `prompt-writer` or any
+of the chat models that see pictures) and the rules. "Automatic" has one set of rules for edits and one for new
+pictures, in `../image-gen/webui/enhance.json`; edit them there, or save your own as a preset.
+
+With the automatic rules and a picture, the model fills in a form (who is in the picture, their
+outfits, the change, what stays) and the dashboard writes the prompt from it. For a new pose it keeps
+your own words and adds everybody's outfit: in tests with a klein 9B fine-tune that stopped outfits from being
+mixed up, while another seed, 8 steps or 16-bit weights did not.
+
+## Editing only a part
+
+In the dashboard, add a reference picture and press **Edit only part of the picture**. Draw boxes or
+paint, erase, undo or invert; the mark is pink, cyan or orange, whichever shows best. The model sees
+the whole picture but only draws inside the mark.
+
+## LoRA presets
+
+A model can always use certain LoRAs. The dashboard remembers the LoRAs you add per recipe, also for
+your own models. In the chat send `--preset <lora:name:0.8>` once as a message of its own;
+`--preset` shows them, `--preset off` and `--preset reset` do what they say. They are kept in
+`lora-presets.json` in the data folder. `<lora:name:0.5>` in a prompt wins for that picture.
+
+`qwen-omni` has the Omni LoRA merged in at strength 0.5; `qwen-omni-lora` ("adjustable") has it as a
+preset at the same strength. At 1 it added people and bent an arm in tests.
+
+## ComfyUI
+
+The link in the chat's banner, or `/upstream/comfyui/` on llama-swap's port. It takes turns on the
+GPU with the other models and stops after 30 minutes without use. It has the same model files
+(load `.gguf` ones with the "GGUF" nodes), your own models and all LoRAs, can write only to `comfyui/`
+in the data folder, and runs with `--offline`. Add-ons go into `comfyui/custom_nodes`; those that need more Python
+packages do not work until they are added to `comfyui/wheels.json`. Its pictures contain the
+whole workflow, and it shows the real file names whatever Model names says.
 
 ## Styles
 
@@ -85,7 +162,25 @@ Nothing there is ever deleted automatically. A drawing is lost only if it is sto
 - Chat: end a prompt with `--style watercolor`, for any image model or SenseNova chat. Attach a
   picture and use `flux-klein` or SenseNova to restyle it. `--styles` lists them all.
 
-A style only adds words to the prompt. The list is `../image-gen/styles.json`.
+A style adds words to the prompt and, where that model draws the style better with one, a LoRA. The
+list, with the wording and LoRAs, is `../image-gen/styles.json`; the LoRA files are in
+`../image-gen/models.nix`.
+
+What worked when redrawing a photo of three gymnasts (one try each, 2026-12-29; poses and limbs stayed
+right in all of them):
+
+| Style | klein 9B | Qwen 2.1 Turbo | 2511 |
+|---|---|---|---|
+| Anime | good without a LoRA, even with only "Anime" as the prompt | zooms in and cuts off feet; the Anime Flat LoRA fixes that | mild, more like an outlined drawing |
+| 90s anime | Retro Anime LoRA: a clear difference | not tested | not tested |
+| Cartoon | good without a LoRA | outlines only | good without a LoRA |
+
+The wording that worked, to use in your own prompts:
+
+> Redraw the whole picture as a modern anime illustration, clean line work, cel shading, vivid
+> colours. Keep the same subjects, poses and composition.
+
+Name the line work, shading and colours, not only the style, and say what must stay.
 
 ## Load times
 
@@ -105,12 +200,27 @@ port shows average, fastest and slowest of the last 20 loads. The dashboard's ow
    their web page.
 
 Send just `--loras` to a model to list what it can use. FLUX.2 klein LoRAs only fit the size
-they were made for: `flux-klein` is for 4B, `flux-klein-9b` for your own 9B model. FLUX.1 ones fit neither. Chroma ones must be for Chroma. If one does not fit, the reply says
+they were made for: `flux-klein` is for 4B, `flux-klein-9b` for 9B. FLUX.1 ones fit neither. Qwen ones
+for "Qwen 2.1" go with `qwen-edit` and `qwen-omni`; those for the older Qwen-Image and Qwen-Image-Edit
+(most of them) go with `qwen-2511`. Chroma ones must be for Chroma. Many Qwen 2.1 ones need
+`lora-add`, which joins parts that would otherwise be left out. If one does not fit, the reply says
 so. `~/LoRAs` is outside the vault, so its file names are visible when the vault is closed.
 
 `chroma-remix` redraws the attached or last picture from a description of the result:
 `--strength 0.3` stays close, 0.9 is nearly new, 0.6 is the default. It does not follow
-instructions such as "make the car red"; `flux-klein` does.
+instructions such as "make the car red"; the editors above do.
+
+## Model names
+
+Your own models and all LoRAs get a neutral name, such as `flux-klein-9b-custom-1` or `z-image-lora-2`.
+**Model names** in the notice at the top of the chat (`/names` on llama-swap's port) switches the chat,
+the dashboard, load messages and load times between neutral names and file names, and lets you choose
+the neutral names yourself. It starts on neutral. Reload the page to see the change.
+
+- Nothing is renamed on disk. In a prompt, `<lora:...>` takes either name.
+- The list is `names.json` in the data folder (in the vault for `private-ai`).
+- Not covered: SenseNova's LoRAs, replies already in a chat, the address bar when a model is linked, log
+  files, and the process list. New pictures always get the neutral name.
 
 ## Your own models and LoRAs in the vault
 
@@ -119,10 +229,10 @@ Only `private-ai` sees these. It creates the folders in `~/Vault/private-ai` whe
 - LoRAs: `lora-add --private FILE_OR_LINK`, or copy into `loras/<model>`. `~/LoRAs` still works
   as well; if both have the same name, the vault's is used.
 - Models: put a `.gguf` in `models/chat`, or a `.gguf`/`.safetensors` in `models/z-image`,
-  `models/flux-klein` (4B), `models/flux-klein-9b` or `models/chroma` (fine-tunes of those models only). After a restart of
-  `private-ai` it is in the model list as `my-<file name>`, and in the image dashboard as the
-  recipe "Ready: my <file name>", with the right text encoder and VAE filled in. FLUX.2 klein 9B
-  has a non-commercial license and uses the Qwen3 8B text encoder, which is included. For image input, put the chat model
+  `models/flux-klein` (4B), `models/flux-klein-9b`, `models/qwen-image-2.1`, `models/qwen-image-edit` or `models/chroma` (fine-tunes of those models only). After a restart of
+  `private-ai` it is in the model list as `my-<name>`, and in the image dashboard as the
+  recipe "Ready: my <name>", with the right text encoder and VAE filled in. Steps and CFG follow the file name: klein files with
+  "base" get 20 steps and CFG 4, others 4 steps; Qwen files with "turbo", "lightning" or "rapid" get the fast settings, others 40 steps. For image input, put the chat model
   and its `mmproj` file together in a subfolder. Chroma files with "flash" in the name use the
   fast settings.
 

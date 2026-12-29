@@ -1,0 +1,325 @@
+diff --git a/internal/loadtimes/loadtimes.go b/internal/loadtimes/loadtimes.go
+index 6cd2096..44f9abd 100644
+--- a/internal/loadtimes/loadtimes.go
++++ b/internal/loadtimes/loadtimes.go
+@@ -13,6 +13,8 @@ import (
+ 	"sort"
+ 	"sync"
+ 	"time"
++
++	"github.com/mostlygeek/llama-swap/internal/names"
+ )
+ 
+ // recent is how many of a model's latest loads count towards its average.
+@@ -118,6 +120,7 @@ func short(seconds float64) string {
+ 
+ var page = template.Must(template.New("").Funcs(template.FuncMap{
+ 	"short": short,
++	"name":  names.Show,
+ 	"when":  func(t time.Time) string { return t.Local().Format("2 Jan 15:04") },
+ 	"width": func(s, longest float64) float64 { return 100 * s / max(longest, 0.1) },
+ }).Parse(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+@@ -136,7 +139,7 @@ div.wide{overflow-x:auto}
+ <h1>Model load times</h1>
+ {{if .}}<div class="wide"><table>
+ <tr><th>Model<th>Average<th>Fastest<th>Slowest<th>Last time<th>Loads
+-{{$longest := (index . 0).Average}}{{range .}}<tr><td>{{.Model}}<div class="bar" style="width:{{width .Average $longest}}%"></div>
++{{$longest := (index . 0).Average}}{{range .}}<tr><td>{{name .Model}}<div class="bar" style="width:{{width .Average $longest}}%"></div>
+ <td><b>{{short .Average}}</b><td>{{short .Fastest}}<td>{{short .Slowest}}<td title="{{when .LastAt}}">{{short .Last}}<td>{{.Count}}
+ {{end}}</table></div>
+ <p>Average, fastest and slowest cover each model's last 20 loads. Waiting for another model to finish or unload is not included.
+diff --git a/internal/names/names.go b/internal/names/names.go
+new file mode 100644
+index 0000000..e121df4
+--- /dev/null
++++ b/internal/names/names.go
+@@ -0,0 +1,147 @@
++// Package names shows neutral names for the user's own models, from the file
++// named by $NAMES. See names.py, which writes most of it and explains it.
++package names
++
++import (
++	"encoding/json"
++	"fmt"
++	"html/template"
++	"maps"
++	"net/http"
++	"net/url"
++	"os"
++	"path/filepath"
++	"regexp"
++	"slices"
++	"strings"
++	"syscall"
++)
++
++type table struct {
++	Neutral bool              `json:"neutral"`
++	Names   map[string]string `json:"names"`  // "loras/z-image/file name" -> neutral name
++	Models  map[string]string `json:"models"` // model id -> key in Names
++}
++
++func read() (table, error) {
++	t := table{Neutral: true}
++	b, err := os.ReadFile(os.Getenv("NAMES"))
++	if err == nil {
++		err = json.Unmarshal(b, &t)
++	}
++	return t, err
++}
++
++// Show is the name to display for a model: the neutral one or the id.
++func Show(id string) string {
++	if t, err := read(); err == nil && t.Neutral && t.Names[t.Models[id]] != "" {
++		return "my-" + t.Names[t.Models[id]]
++	}
++	return id
++}
++
++var allowed = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,59}$`)
++
++// change applies the form of the page under the same lock as names.py.
++func change(form url.Values) error {
++	path := os.Getenv("NAMES")
++	lock, err := os.OpenFile(filepath.Join(filepath.Dir(path), "names.lock"), os.O_CREATE|os.O_WRONLY, 0o600)
++	if err != nil {
++		return err
++	}
++	defer lock.Close()
++	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
++		return err
++	}
++	t, err := read()
++	if err != nil {
++		return err
++	}
++	if v := form.Get("neutral"); v != "" {
++		t.Neutral = v == "yes"
++	}
++	for key := range t.Names {
++		if v := strings.ToLower(strings.TrimSpace(form.Get("name:" + key))); v != "" {
++			if !allowed.MatchString(v) {
++				return fmt.Errorf("%q: use up to 60 letters, digits, dots and dashes", v)
++			}
++			t.Names[key] = v
++		}
++	}
++	used := map[string]bool{}
++	for _, v := range t.Names {
++		if used[v] {
++			return fmt.Errorf("the name %q is used twice", v)
++		}
++		used[v] = true
++	}
++	b, err := json.MarshalIndent(t, "", " ")
++	if err != nil {
++		return err
++	}
++	if err := os.WriteFile(path+".part", b, 0o600); err != nil {
++		return err
++	}
++	return os.Rename(path+".part", path)
++}
++
++type row struct{ Key, Folder, File, Name string }
++
++var page = template.Must(template.New("").Parse(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
++<title>Model names</title>
++<style>
++:root{color-scheme:light dark}
++body{font:16px/1.5 system-ui,sans-serif;max-width:60rem;margin:2rem auto;padding:0 1rem}
++table{border-collapse:collapse;width:100%}
++th,td{text-align:left;padding:.4rem .6rem;border-bottom:1px solid #8884;overflow-wrap:anywhere}
++input{font:inherit;width:100%;box-sizing:border-box}
++button{font:inherit;padding:.4rem 1rem;margin:.5rem .5rem .5rem 0}
++button[aria-pressed=true]{outline:3px solid #4a8fe0}
++.error{color:#d33}
++</style>
++<h1>Model names</h1>
++{{with .Error}}<p class="error">Not saved: {{.}}</p>{{end}}
++<form method="post">
++<p>What to call your own models and LoRAs in the chat and the image dashboard:</p>
++<button name="neutral" value="yes" aria-pressed="{{.Neutral}}">Neutral names</button>
++<button name="neutral" value="no" aria-pressed="{{not .Neutral}}">File names</button>
++<p>Reload the chat or the dashboard to see the change. Replies already in a chat keep the name they had.</p>
++</form>
++{{if .Rows}}<details{{if .Error}} open{{end}}><summary>Change the neutral names (shows the file names)</summary>
++<form method="post"><table><tr><th>For<th>File<th>Neutral name
++{{range .Rows}}<tr><td>{{.Folder}}<td>{{.File}}<td><input name="name:{{.Key}}" value="{{.Name}}" aria-label="Neutral name for {{.File}}">
++{{end}}</table><button>Save</button></form></details>{{end}}`))
++
++// Page shows the switch and the names, and saves changes to them.
++func Page(w http.ResponseWriter, r *http.Request) {
++	w.Header().Set("Content-Type", "text/html; charset=utf-8")
++	w.Header().Set("Cache-Control", "no-store")
++	var data struct {
++		table
++		Error string
++		Rows  []row
++	}
++	if r.Method == http.MethodPost {
++		if from := r.Header.Get("Sec-Fetch-Site"); from != "" && from != "same-origin" {
++			http.Error(w, "only from this page", http.StatusForbidden)
++			return
++		}
++		err := r.ParseForm()
++		if err == nil {
++			err = change(r.PostForm)
++		}
++		if err == nil {
++			http.Redirect(w, r, "names", http.StatusSeeOther)
++			return
++		}
++		data.Error = err.Error()
++	}
++	data.table, _ = read()
++	for _, key := range slices.Sorted(maps.Keys(data.Names)) {
++		p := strings.SplitN(key, "/", 3)
++		if len(p) == 3 {
++			data.Rows = append(data.Rows, row{key, p[0] + ", " + p[1], p[2], data.Names[key]})
++		}
++	}
++	_ = page.Execute(w, data)
++}
+diff --git a/internal/names/names_test.go b/internal/names/names_test.go
+new file mode 100644
+index 0000000..bf0e959
+--- /dev/null
++++ b/internal/names/names_test.go
+@@ -0,0 +1,45 @@
++package names
++
++import (
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++)
++
++func post(body, site string) *httptest.ResponseRecorder {
++	r := httptest.NewRequest("POST", "/names", strings.NewReader(body))
++	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
++	r.Header.Set("Sec-Fetch-Site", site)
++	w := httptest.NewRecorder()
++	Page(w, r)
++	return w
++}
++
++func TestNames(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "names.json")
++	t.Setenv("NAMES", path)
++	if Show("my-x") != "my-x" {
++		t.Fatal("without a file, ids are shown")
++	}
++	_ = os.WriteFile(path, []byte(`{"neutral":true,"names":{"models/a/X":"a-custom-1","loras/a/Y":"a-lora-1"},"models":{"my-x":"models/a/X"}}`), 0o600)
++	if Show("my-x") != "my-a-custom-1" || Show("other") != "other" {
++		t.Fatal(Show("my-x"), Show("other"))
++	}
++	if post("neutral=no", "cross-site").Code != 403 || Show("my-x") != "my-a-custom-1" {
++		t.Fatal("another site must not switch it")
++	}
++	if post("neutral=no", "same-origin").Code != 303 || Show("my-x") != "my-x" {
++		t.Fatal("file names")
++	}
++	post("neutral=yes", "same-origin")
++	if post("name%3Amodels%2Fa%2FX=Sketchy", "same-origin").Code != 303 || Show("my-x") != "my-sketchy" {
++		t.Fatal(Show("my-x"))
++	}
++	for _, bad := range []string{"a-lora-1", "..%2Fx", "<b>"} {
++		if w := post("name%3Amodels%2Fa%2FX="+bad, "same-origin"); !strings.Contains(w.Body.String(), "Not saved") || Show("my-x") != "my-sketchy" {
++			t.Fatal(bad, w.Body.String())
++		}
++	}
++}
+diff --git a/internal/router/base.go b/internal/router/base.go
+index 2ece9a1..6913a9e 100644
+--- a/internal/router/base.go
++++ b/internal/router/base.go
+@@ -13,6 +13,7 @@ import (
+ 	"github.com/mostlygeek/llama-swap/internal/hint"
+ 	"github.com/mostlygeek/llama-swap/internal/loadtimes"
+ 	"github.com/mostlygeek/llama-swap/internal/logmon"
++	"github.com/mostlygeek/llama-swap/internal/names"
+ 	"github.com/mostlygeek/llama-swap/internal/process"
+ 	"github.com/mostlygeek/llama-swap/internal/router/scheduler"
+ 	"github.com/mostlygeek/llama-swap/internal/swaputil"
+@@ -634,7 +635,7 @@ func (b *baseRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+ 	if shouldShowLoading {
+ 		var swapCtx context.Context
+ 		swapCtx, cancelLoad = context.WithCancel(req.Context())
+-		lw = newLoadingWriter(b.logger, data.Model, w, req)
++		lw = newLoadingWriter(b.logger, names.Show(data.Model), w, req)
+ 		lw.showUsual(loadtimes.Usual(data.ModelID))
+ 		go lw.start(swapCtx)
+ 		go func() {
+@@ -663,10 +664,10 @@ func (b *baseRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+ 		if lw != nil {
+ 			lw.waitForCompletion(1 * time.Second)
+ 			if streamErr != nil {
+-				lw.sendStatus(fmt.Sprintf("Could not load %s", data.Model), true)
++				lw.sendStatus(fmt.Sprintf("Could not load %s", names.Show(data.Model)), true)
+ 				lw.sendError(streamErr)
+ 			} else {
+-				lw.sendStatus(fmt.Sprintf("Loaded %s in %.0f s%s", data.Model, time.Since(lw.startTime).Seconds(), lw.usual), true)
++				lw.sendStatus(fmt.Sprintf("Loaded %s in %.0f s%s", names.Show(data.Model), time.Since(lw.startTime).Seconds(), lw.usual), true)
+ 			}
+ 			lw.release()
+ 		}
+diff --git a/internal/server/api.go b/internal/server/api.go
+index aa27b5e..8fe1e1f 100644
+--- a/internal/server/api.go
++++ b/internal/server/api.go
+@@ -11,6 +11,7 @@ import (
+ 	"github.com/mostlygeek/llama-swap/internal/config"
+ 	"github.com/mostlygeek/llama-swap/internal/event"
+ 	"github.com/mostlygeek/llama-swap/internal/hint"
++	"github.com/mostlygeek/llama-swap/internal/names"
+ 	"github.com/mostlygeek/llama-swap/internal/process"
+ 	"github.com/mostlygeek/llama-swap/internal/swaputil"
+ )
+@@ -117,6 +118,14 @@ func contains(ss []string, s string) bool {
+ 
+ // handleListModels serves the OpenAI-compatible model listing: local models
+ // (with optional aliases) plus peer models.
++// shownName is the configured name, or else the neutral one if there is one.
++func shownName(id, name string) string {
++	if name = strings.TrimSpace(name); name == "" && names.Show(id) != id {
++		return names.Show(id)
++	}
++	return name
++}
++
+ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
+ 	created := time.Now().Unix()
+ 	data := make([]modelRecord, 0, len(s.cfg.Models)+len(s.cfg.Selectors))
+@@ -142,7 +151,7 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
+ 			Object:      "model",
+ 			Created:     created,
+ 			OwnedBy:     "llama-swap",
+-			Name:        strings.TrimSpace(name),
++			Name:        shownName(id, name),
+ 			Description: strings.TrimSpace(description),
+ 		}
+ 		if status != "" {
+diff --git a/internal/server/server.go b/internal/server/server.go
+index d87fde0..b81b60e 100644
+--- a/internal/server/server.go
++++ b/internal/server/server.go
+@@ -23,6 +23,7 @@ import (
+ 	"github.com/mostlygeek/llama-swap/internal/logmon"
+ 	"github.com/mostlygeek/llama-swap/internal/mcptools"
+ 	"github.com/mostlygeek/llama-swap/internal/mcptools/sourcecode"
++	"github.com/mostlygeek/llama-swap/internal/names"
+ 	"github.com/mostlygeek/llama-swap/internal/perf"
+ 	"github.com/mostlygeek/llama-swap/internal/router"
+ 	"github.com/mostlygeek/llama-swap/internal/store"
+@@ -464,6 +465,8 @@ func (s *Server) routes() {
+ 	mux.HandleFunc("GET /health", handleHealth)
+ 	mux.HandleFunc("GET /wol-health", handleHealth)
+ 	mux.Handle("GET /load-times", apiChain.ThenFunc(loadtimes.Page))
++	mux.Handle("GET /names", apiChain.ThenFunc(names.Page))
++	mux.Handle("POST /names", apiChain.ThenFunc(names.Page))
+ 	mux.HandleFunc("GET /{$}", handleRootRedirect)
+ 
+ 	// Embedded UI. ServeMux's built-in /ui -> /ui/ redirect uses an absolute

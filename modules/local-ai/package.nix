@@ -4,7 +4,7 @@
 #             only writable place on disk is ~/Vault/private-ai
 { lib, callPackage, fetchurl, writeShellApplication, writeText, runCommand, open-webui
 , stable-diffusion-cpp-vulkan, chromium, bubblewrap, util-linux, coreutils, curl
-, procps, bash, xdg-utils, libnotify, python3
+, procps, bash, xdg-utils, libnotify, python3, diffutils
 , runModel ? "/home/nix/Documents/Research/Qwen4/run-model.sh"
   # Unpacked sensenova-u16:rocm container, its kernel cache, weights, and u16.py.
 , senseRoot ? "/var/tmp/qwen4/sensenova"
@@ -22,9 +22,17 @@ let
     sha256 = "6272f0f8db9e91f5ed748c51da27f646ae2d2cb2a28460a38294192288f85298";
   };
   pythonWithPillow = python3.withPackages (p: [ p.pillow ]);
-  imageServer = lib.fileset.toSource {
+  # sd-server only opens LoRAs that are really in its folder, so copy the ones for styles and presets there.
+  addStyleLoras = lib.concatStrings (lib.concatMap (kind: lib.concatLists (lib.mapAttrsToList (folder: lib.mapAttrsToList (name: file: ''
+    to=${loraDir}/${folder}/${kind}-${name}.safetensors
+    if ! cmp -s ${file} "$to"; then
+      { mkdir -p "''${to%/*}" && cp --no-preserve=mode ${file} "$to.part" && mv "$to.part" "$to"; } || echo "could not add $to" >&2
+    fi
+  '')) img."${kind}Loras")) [ "style" "ready" ]);
+  comfyui = callPackage ./comfyui { inherit senseRoot; models = dashboard.webuiModels; };
+  servers = lib.fileset.toSource {
     root = ./.;
-    fileset = lib.fileset.unions [ ./image_server.py ./sensenova_server.py ]; # shared chat code
+    fileset = lib.fileset.unions [ ./image_server.py ./sensenova_server.py ./dashboard_server.py ./make_config.py ./names.py ];
   };
   styles = ../image-gen/styles.json;
   sd = "${stable-diffusion-cpp-vulkan}/bin/sd-server --output-dir @DATA@/images --dgl-dir @DATA@/dgl --cfg-scale 1.0";
@@ -32,6 +40,7 @@ let
     cmd = "${coreutils}/bin/env PORT=\${PORT} CTX=32768 ${bash}/bin/bash ${runModel} ${name}";
     ttl = 900;
     capacities.gpu_gb = gb;
+    metadata.writes_prompts = true; # offered under Enhance in the dashboard
   };
   # GPU memory each needs at 32K context, in GB (measured 2026-12-28, rounded up).
   chatModels = {
@@ -40,13 +49,18 @@ let
   };
   # name: also the prefix of saved files; ending in -edit makes it edit pictures.
   image = name: size: gb: args: {
-    cmd = "${coreutils}/bin/env PORT=\${PORT} U16_OUT=@DATA@/images STYLES=${styles} ${pythonWithPillow}/bin/python3 -B ${imageServer}/image_server.py ${name} ${size} ${sd} ${args}";
+    cmd = "${coreutils}/bin/env PORT=\${PORT} U16_OUT=@DATA@/images STYLES=${styles} ${pythonWithPillow}/bin/python3 -B ${servers}/image_server.py ${name} ${size} ${sd} ${args}";
     ttl = 300;
     capacities.gpu_gb = gb;
   };
+  # A model that always uses these LoRAs, "name:strength ...", unless the user says otherwise.
+  preset = loras: model: model // { cmd = lib.replaceStrings [ " U16_OUT=" ] [ " 'PRESET=${loras}' U16_OUT=" ] model.cmd; };
   chroma = model: "--lora-model-dir @LORAS@/chroma --diffusion-model ${model} --t5xxl ${img.t5xxl} --vae ${img.z-image-vae} --model-args chroma_use_dit_mask=false";
   zImage = "--lora-model-dir @LORAS@/z-image --diffusion-model ${img.z-image-turbo} --vae ${img.z-image-vae} --steps 8";
   fluxKlein = "--lora-model-dir @LORAS@/flux-klein --diffusion-model ${img.flux2-klein} --vae ${img.flux2-vae} --steps 4 --sampling-method euler";
+  fluxKlein9b = "--lora-model-dir @LORAS@/flux-klein-9b --diffusion-model ${img.flux2-klein-9b} --llm ${img.qwen3-8b} --vae ${img.flux2-vae} --steps 4 --sampling-method euler --max-vram 20";
+  qwenTurbo = model: "--diffusion-model ${model} --lora-model-dir @LORAS@/qwen-image-2.1 --vae ${img.qwen-image-vae} --steps 8 --sampling-method euler --sigmas qwen-image-2.1-turbo --max-vram 20";
+  qwen2511 = model: encoder: "--lora-model-dir @LORAS@/qwen-image-edit --diffusion-model ${model} --llm ${encoder} --llm_vision ${img.qwen25-vl-eyes} --vae ${img.qwen-2511-vae} --model-args qwen_image_zero_cond_t=true --steps 4 --sampling-method euler --flow-shift 3 --max-vram 20";
 
   # Runs the unpacked ROCm container without Docker.
   sensenova = writeShellApplication {
@@ -84,9 +98,9 @@ let
         if [ -f "$r" ]; then own+=(--ro-bind "$r" "$state/models/recipes/''${r##*/}"); fi
       done
       exec bwrap --dev-bind / / --tmpfs "$state/models" ${dashboard.bindModels} \
-        --ro-bind ${img.qwen3-8b} "$state/models/text_encoders/Qwen3-8B-Q8_0.gguf" "''${own[@]}" \
+        "''${own[@]}" \
         --ro-bind "$1/models" "$state/models/diffusion_models/my" --die-with-parent \
-        python3 -B ${./dashboard_server.py} "$1/images" sd-server --serve-html-path ${dashboard.webui}/index.html \
+        python3 -B ${servers}/dashboard_server.py "$1/images" sd-server --serve-html-path ${dashboard.webui}/index.html \
         --model-dir "$state/models" --lora-model-dir "$2" --dgl-dir "$1/dgl" --output-dir "$1/images" \
         --weight-residency-ttl 300 --max-vram 20 --tensor-type-rules '^model\.=q8_0'
       # 8-bit because fp8 files would unpack to 16-bit and be several times slower. --max-vram drops the previous model after switching
@@ -102,16 +116,40 @@ let
     includeAliasesInList = true;
     sendLoadingState = true; # shown as a status line, see llama-swap.nix
     models = lib.mapAttrs chat chatModels // {
+      # For Enhance in the dashboard: the text encoder of qwen-edit-abl is a whole chat model that
+      # sees pictures and does not refuse. Fits next to the dashboard.
+      prompt-writer = {
+        cmd = "${coreutils}/bin/env PORT=\${PORT} CTX=8192 MMPROJ=${img.qwen3-vl-abl-eyes} ${bash}/bin/bash ${runModel} ${img.qwen3-vl-abl}";
+        ttl = 600;
+        unlisted = true;
+        capacities.gpu_gb = 15;
+      };
       z-image = image "z-image" "1024x1024" 14 "--llm ${img.qwen3} ${zImage}";
       z-image-abl = image "z-image-abl" "1024x1024" 14 "--llm ${qwen3-abl} ${zImage}";
       flux-klein = image "flux-klein-edit" "1024x1024" 14 "--llm ${img.qwen3} ${fluxKlein}";
       flux-klein-abl = image "flux-klein-abl-edit" "1024x1024" 14 "--llm ${qwen3-abl} ${fluxKlein}";
+      flux-klein-9b = image "flux-klein-9b-edit" "1024x1024" 21 fluxKlein9b;
+      qwen-edit = image "qwen-edit" "1024x1024" 21 "${qwenTurbo img.qwen-image} --llm ${img.qwen3-vl} --llm_vision ${img.qwen3-vl-eyes}";
+      qwen-edit-abl = image "qwen-abl-edit" "1024x1024" 21 "${qwenTurbo img.qwen-image} --llm ${img.qwen3-vl-abl} --llm_vision ${img.qwen3-vl-abl-eyes}";
+      qwen-omni = image "qwen-omni-edit" "1024x1024" 21 "${qwenTurbo img.qwen-image-omni} --llm ${img.qwen3-vl-abl} --llm_vision ${img.qwen3-vl-abl-eyes}";
+      # The same with the LoRA apart, so that its strength can be changed.
+      qwen-omni-lora = preset "ready-omni:0.5" (image "qwen-omni-lora-edit" "1024x1024" 21 "${qwenTurbo img.qwen-image} --llm ${img.qwen3-vl-abl} --llm_vision ${img.qwen3-vl-abl-eyes}");
+      qwen-2511 = image "qwen-2511-edit" "1024x1024" 21 (qwen2511 img.qwen-2511 img.qwen25-vl);
+      qwen-2511-abl = image "qwen-2511-abl-edit" "1024x1024" 21 (qwen2511 img.qwen-2511 img.qwen25-vl-abl);
+      qwen-2511-custom = image "qwen-2511-custom-edit" "1024x1024" 21 (qwen2511 img.qwen-2511-custom img.qwen25-vl-abl);
       chroma = image "chroma" "768x768" 20 "${chroma img.chroma-flash} --steps 8 --sampling-method heun --scheduler smoothstep" // { aliases = [ "chroma-remix" ]; };
       chroma-hd = image "chroma-hd" "768x768" 20 "${chroma img.chroma-hd} --steps 20 --sampling-method euler --cfg-scale 3.0 --negative-prompt 'low quality, ugly, unfinished, out of focus, deformed, disfigured, blurry'";
       sensenova-chat = {
         cmd = "${coreutils}/bin/env PORT=\${PORT} ${sensenova}/bin/sensenova-server @DATA@ @LORAS@";
         ttl = 300;
         aliases = [ "sensenova-chat-abl" "sensenova-draw" "sensenova-edit" "sensenova-ask" "sensenova-tutorial" ];
+        capacities.gpu_gb = 42;
+      };
+      comfyui = {
+        cmd = "${coreutils}/bin/env PORT=\${PORT} ${comfyui}/bin/comfyui-server @DATA@ @LORAS@";
+        checkEndpoint = "/api/system_stats";
+        ttl = 1800; # an open tab may not count as use; it keeps the workflow and reconnects
+        unlisted = true; # not a chat model
         capacities.gpu_gb = 42;
       };
       image-dashboard = {
@@ -151,10 +189,10 @@ let
       # The sandbox combines the vault's LoRAs with the shared ones in /tmp/loras.
       loras=${loraDir}
       if [ -d /tmp/loras/z-image/vault ]; then loras=/tmp/loras; fi
-      python3 -I ${./make_config.py} ${swapConfig} "$data" "$loras" ${dashboard.recipes} ${img.qwen3-8b} > "$data/llama-swap.json"
+      python3 -I ${servers}/make_config.py ${swapConfig} "$data" "$loras" ${dashboard.recipes} > "$data/llama-swap.json"
       trap 'kill $(jobs -p) 2>/dev/null; wait' EXIT
 
-      LOAD_TIMES="$data/load-times.jsonl" SWAP_URL="http://127.0.0.1:$swap" llama-swap -config "$data/llama-swap.json" -listen "127.0.0.1:$swap" > "$data/logs/llama-swap.log" 2>&1 &
+      NAMES="$data/names.json" LOAD_TIMES="$data/load-times.jsonl" SWAP_URL="http://127.0.0.1:$swap" llama-swap -config "$data/llama-swap.json" -listen "127.0.0.1:$swap" > "$data/logs/llama-swap.log" 2>&1 &
 
       api=http://127.0.0.1:$swap/v1
       WEBUI_SECRET_KEY=$(cat "$data/secret")
@@ -163,14 +201,14 @@ let
       export OFFLINE_MODE=True HF_HUB_OFFLINE=1 DO_NOT_TRACK=true SCARF_NO_ANALYTICS=true ANONYMIZED_TELEMETRY=False ENABLE_OTEL=False
       web=http://127.0.0.1:$swap
       WEBUI_BANNERS=$(printf '[{"id":"links","type":"info","title":"","dismissible":false,"timestamp":0,"content":"%s"}]' \
-        "[Image dashboard]($web/upstream/image-dashboard/) (make, edit and restyle pictures) · [Model load times]($web/load-times)")
+        "[Image dashboard]($web/upstream/image-dashboard/) (make, edit and restyle pictures) · [ComfyUI]($web/upstream/comfyui/) · [Model load times]($web/load-times) · [Model names]($web/names)")
       export WEBUI_BANNERS
       export ENABLE_COMMUNITY_SHARING=False ENABLE_OLLAMA_API=False
       export OPENAI_API_BASE_URL=$api OPENAI_API_KEY=local DEFAULT_MODELS=qwen36
       export RAG_EMBEDDING_ENGINE=openai BYPASS_EMBEDDING_AND_RETRIEVAL=True # attach files whole; no embedding model needed
       export ENABLE_IMAGE_GENERATION=True IMAGE_GENERATION_ENGINE=openai IMAGE_GENERATION_MODEL=z-image
       export IMAGE_SIZE=1024x1024 IMAGES_OPENAI_API_BASE_URL=$api IMAGES_OPENAI_API_KEY=local
-      export ENABLE_IMAGE_EDIT=True IMAGE_EDIT_ENGINE=openai IMAGE_EDIT_MODEL=flux-klein
+      export ENABLE_IMAGE_EDIT=True IMAGE_EDIT_ENGINE=openai IMAGE_EDIT_MODEL=qwen-2511-abl
       export IMAGES_EDIT_OPENAI_API_BASE_URL=$api IMAGES_EDIT_OPENAI_API_KEY=local
       ui="" need=2
       if [ $# -gt 0 ]; then
@@ -198,9 +236,10 @@ let
   # Runs in the background as a systemd user service (see home.nix).
   ai-chat-server = writeShellApplication {
     name = "ai-chat-server";
-    runtimeInputs = [ stack ];
+    runtimeInputs = [ stack coreutils diffutils ];
     text = ''
       export ENABLE_WEB_SEARCH=True WEB_SEARCH_ENGINE=duckduckgo
+      ${addStyleLoras}
       exec local-ai-stack "$HOME/.local/share/local-ai" 8081 9292
     '';
   };
@@ -253,7 +292,7 @@ let
 
   private-ai = writeShellApplication {
     name = "private-ai";
-    runtimeInputs = [ sandbox stack chromium util-linux coreutils curl libnotify ];
+    runtimeInputs = [ sandbox stack chromium util-linux coreutils diffutils curl libnotify ];
     text = ''
       # Started from the menu there is no terminal, so also notify.
       say() { echo "private-ai: $1" >&2; notify-send -a "Private AI" "Private AI" "$1" || true; }
@@ -263,8 +302,9 @@ let
         /dev/mapper/vault|/dev/mapper/vault\[*) ;;
         *) say "The vault is not mounted. Run vault-mount first."; exit 1 ;;
       esac
+      ${addStyleLoras}
       umask 077
-      mkdir -p "$data"/{loras/{z-image,flux-klein,flux-klein-9b,chroma,sensenova},models/{chat,z-image,flux-klein,flux-klein-9b,chroma}}
+      mkdir -p "$data"/{loras/{z-image,flux-klein,flux-klein-9b,qwen-image-2.1,qwen-image-edit,chroma,sensenova},models/{chat,z-image,flux-klein,flux-klein-9b,qwen-image-2.1,qwen-image-edit,chroma}}
       exec 9> "$data/.lock"
       flock -n 9 || { say "Already running."; exit 1; }
       # Free the GPU if the normal instance has a model loaded.
@@ -293,4 +333,4 @@ let
     runtimeInputs = [ curl python3 ];
     text = ''exec python3 -I ${./lora_add.py} "$@"'';
   };
-in { inherit lora-add ai-chat ai-chat-server private-ai stack sandbox; }
+in { inherit comfyui lora-add ai-chat ai-chat-server private-ai stack sandbox; }

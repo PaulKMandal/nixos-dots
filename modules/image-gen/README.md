@@ -14,7 +14,7 @@ sd-webui                                            # http://127.0.0.1:8368/
 Install one with `lora-add FILE_OR_LINK` (from `../local-ai`). It detects the model, fixes
 FLUX.2 klein files that would only partly load, and saves to `~/LoRAs/z-image` (for
 `imagine`), `~/LoRAs/chroma` (for `imagine --model chroma` or `chroma-hd`) or
-`~/LoRAs/flux-klein` (for `image-edit`); `flux-klein-9b` is only for a 9B model of your own. Then name it in the prompt, as in
+`~/LoRAs/flux-klein` (for `image-edit`); `flux-klein-9b`, `qwen-image-2.1` and `qwen-image-edit` are for those models in the web UI. Then name it in the prompt, as in
 the chat UI:
 
 ```sh
@@ -42,6 +42,9 @@ Results go to `~/Pictures/generated`. Extra arguments are passed to `sd-cli`
 - In the web UI pick one of the recipes that start with "Ready:". Each fills in its model
   files and settings. The web UI cannot preset a negative prompt, so type one for Chroma1 HD,
   for example the one in `home.nix`. The other recipes need their files picked by hand.
-- Weights (about 40 GB) are pinned in `models.nix` and live in `/nix/store`, on the
+- The web UI also has FLUX.2 klein 9B and Qwen-Image 2.1, which edit people better; see
+  "Editing pictures" in `../local-ai`. Their licenses are non-commercial.
+- Weights (about 150 GB) are pinned in `models.nix` and live in `/nix/store`, on the
   root volume, because `/home` is nearly full. Any host that builds this config
-  downloads them.
+  downloads them. Merging the LoRAs there also needs the unmerged files, which can take over 100 GB more
+  until the next garbage collection.

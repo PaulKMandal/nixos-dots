@@ -20,6 +20,9 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     cp ${./webui/styles.ts} src/lib/styles.ts
     cp ${./webui/StylePicker.vue} src/components/StylePicker.vue
     cp ${./webui/timing.ts} src/lib/timing.ts
+    cp ${./webui/clean.ts} src/lib/clean.ts
+    cp ${./webui/enhance.json} src/enhance.json
+    cp ${./webui/MaskEditor.vue} src/components/MaskEditor.vue
     cp ${./webui/JobDetails.vue} src/components/JobDetails.vue
   '';
 
