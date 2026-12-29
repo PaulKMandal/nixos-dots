@@ -66,6 +66,8 @@ Final check on nine new pictures (also anime, old black and white, from above, d
 each, prompts written by Enhance: a klein 9B fine-tune got seven right, `qwen-omni` eight. With one to
 three people both were good. With six people klein left some seated, added one and gave some extra hands; Omni was right. With eight, both
 mixed up outfits, and only Omni did the new pose. So for more than three people use Omni.
+Without Enhance the klein fine-tune got five right: it also lost one of three men and changed a player's
+trousers. `qwen-2511-custom` with Enhance got six right.
 
 - Say what must stay: "Keep their faces, clothes and the background."
 - With several people, name each from left to right with the complete outfit, sleeves and trousers too. For a hug or a lift say where
