@@ -19,7 +19,8 @@ let
 
   # Web UI recipes with their files filled in, so one pick is enough. Numbered
   # to be listed first. Not the built-in ids: the browser remembers file choices per id, even empty ones.
-  recipeFile = id: r: writeText "${id}.json" (builtins.toJSON {
+  recipeFile = id: r: writeText "${id}.json" (builtins.toJSON (recipe id r));
+  recipe = id: r: {
     schema_version = 1;
     inherit id;
     inherit (r) name description defaults;
@@ -28,7 +29,7 @@ let
     models = r.models;
     context = lib.optionalAttrs (r ? model_args) { inherit (r) model_args; };
     features = r.features or [ ];
-  });
+  };
   chromaRecipe = file: {
     models = {
       diffusion_model = "diffusion_models/${file}";
@@ -75,4 +76,8 @@ let
     lib.mapAttrsToList (name: file: ''--ro-bind ${file} "$state/models/${name}"'') webuiModels
   );
 in
-{ inherit webui bindModels; }
+{
+  inherit webui bindModels;
+  # Templates for the recipes that ../local-ai makes for your own models.
+  recipes = writeText "recipes.json" (builtins.toJSON (lib.mapAttrs recipe recipes));
+}

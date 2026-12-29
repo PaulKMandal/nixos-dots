@@ -10,7 +10,7 @@ from pathlib import Path
 
 SHARED = Path("/var/tmp/qwen4/models/loras")
 VAULT = Path.home() / "Vault"
-MODELS = ("z-image", "flux-klein", "chroma", "sensenova")
+MODELS = ("z-image", "flux-klein", "flux-klein-9b", "chroma", "sensenova")
 
 # Diffusers names for FLUX.2 that stable-diffusion.cpp (1203) does not translate.
 FLUX2 = [
@@ -50,9 +50,10 @@ def guess(tensors):
     if re.search(r"double_blocks|single_blocks|transformer_blocks", names):
         if dims & {18432, 27648}:
             return "flux-klein"
-        for hidden, what in ((4096, "FLUX.2 klein 9B"), (6144, "FLUX.2 dev")):
-            if dims & {hidden * 6, hidden * 9}:
-                sys.exit(f"lora-add: this LoRA is for {what}, which is not installed; only klein 4B is")
+        if 55296 in dims:  # first: dev and 9B also have a size in common
+            sys.exit("lora-add: this LoRA is for FLUX.2 dev, which is not installed")
+        if dims & {24576, 36864}:
+            return "flux-klein-9b"
         if dims & {12288, 15360, 21504}:
             return "chroma"
     return None
@@ -103,7 +104,7 @@ def main():
         model = a.model or guess(header) or (here.parent.name if installed else None)
         if not model:
             sys.exit(f"lora-add: cannot tell which model this is for; add --for with one of: {', '.join(MODELS)}")
-        fixed = {(rename(k) if model == "flux-klein" else k): v for k, v in header.items()}
+        fixed = {(rename(k) if model.startswith("flux-klein") else k): v for k, v in header.items()}
         if len(fixed) != len(header):
             sys.exit("lora-add: two parts would get the same name; nothing was installed")
         changed = sum(k not in header for k in fixed)

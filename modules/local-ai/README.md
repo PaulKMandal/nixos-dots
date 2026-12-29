@@ -91,8 +91,8 @@ port shows average, fastest and slowest of the last 20 loads. The dashboard's ow
    the name is enough if it is unique. Several can be combined. Many need a trigger word from
    their web page.
 
-Send just `--loras` to a model to list what it can use. FLUX LoRAs must be for FLUX.2 klein 4B
-(not 9B, and not FLUX.1); Chroma ones must be for Chroma. If one does not fit, the reply says
+Send just `--loras` to a model to list what it can use. FLUX.2 klein LoRAs only fit the size
+they were made for: `flux-klein` is for 4B, `flux-klein-9b` for your own 9B model. FLUX.1 ones fit neither. Chroma ones must be for Chroma. If one does not fit, the reply says
 so. `~/LoRAs` is outside the vault, so its file names are visible when the vault is closed.
 
 `chroma-remix` redraws the attached or last picture from a description of the result:
@@ -106,8 +106,10 @@ Only `private-ai` sees these. It creates the folders in `~/Vault/private-ai` whe
 - LoRAs: `lora-add --private FILE_OR_LINK`, or copy into `loras/<model>`. `~/LoRAs` still works
   as well; if both have the same name, the vault's is used.
 - Models: put a `.gguf` in `models/chat`, or a `.gguf`/`.safetensors` in `models/z-image`,
-  `models/flux-klein` or `models/chroma` (fine-tunes of those models only). After a restart of
-  `private-ai` it is in the model list as `my-<file name>`. For image input, put the chat model
+  `models/flux-klein` (4B), `models/flux-klein-9b` or `models/chroma` (fine-tunes of those models only). After a restart of
+  `private-ai` it is in the model list as `my-<file name>`, and in the image dashboard as the
+  recipe "Ready: my <file name>", with the right text encoder and VAE filled in. FLUX.2 klein 9B
+  has a non-commercial license and uses the Qwen3 8B text encoder, which is included. For image input, put the chat model
   and its `mmproj` file together in a subfolder. Chroma files with "flash" in the name use the
   fast settings.
 

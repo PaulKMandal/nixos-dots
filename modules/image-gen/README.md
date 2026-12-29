@@ -14,7 +14,7 @@ sd-webui                                            # http://127.0.0.1:8368/
 Install one with `lora-add FILE_OR_LINK` (from `../local-ai`). It detects the model, fixes
 FLUX.2 klein files that would only partly load, and saves to `~/LoRAs/z-image` (for
 `imagine`), `~/LoRAs/chroma` (for `imagine --model chroma` or `chroma-hd`) or
-`~/LoRAs/flux-klein` (for `image-edit`). Then name it in the prompt, as in
+`~/LoRAs/flux-klein` (for `image-edit`); `flux-klein-9b` is only for a 9B model of your own. Then name it in the prompt, as in
 the chat UI:
 
 ```sh

@@ -10,6 +10,10 @@ in
   qwen3 = hf "unsloth/Qwen3-4B-GGUF" "22c9fc8a8c7700b76a1789366280a6a5a1ad1120"
     "Qwen3-4B-Q8_0.gguf" "eed555233267a33c7e8ee31682762cc7751b3f6d224039086e0e846f05fffa5d";
 
+  # The same for FLUX.2 klein 9B, whose model file you supply yourself (non-commercial license).
+  qwen3-8b = hf "unsloth/Qwen3-8B-GGUF" "a6adef130ffb23ddaf1a62fec9dced968c9bc482"
+    "Qwen3-8B-Q8_0.gguf" "0cfbf745760f07a76ddeb358dd025a27f2e11d1ca9c9a4169a373d52990fe86e";
+
   z-image-turbo = hf "leejet/Z-Image-Turbo-GGUF" "c61c0e422dc8b541b7548cf33a4ef8302b0f8085"
     "z_image_turbo-Q8_0.gguf" "df1c5baa86d1398c979495a6072dbcee79444fdb884a2445582ba0769c44e9a1";
   z-image-vae = hf "Comfy-Org/z_image_turbo" "6fc90a3b1b653e935a0d175e260736de25b84df5"

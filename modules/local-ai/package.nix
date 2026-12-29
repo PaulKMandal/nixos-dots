@@ -78,12 +78,18 @@ let
       state=$1/dashboard
       mkdir -p "$state/models" "$1/models"
       cd "$state"
-      # The vault's own models appear as my/... in the file lists.
+      # The vault's own models appear as my/... in the file lists, each with a recipe from make_config.py.
+      own=()
+      for r in "$state"/recipes/*.json; do
+        if [ -f "$r" ]; then own+=(--ro-bind "$r" "$state/models/recipes/''${r##*/}"); fi
+      done
       exec bwrap --dev-bind / / --tmpfs "$state/models" ${dashboard.bindModels} \
+        --ro-bind ${img.qwen3-8b} "$state/models/text_encoders/Qwen3-8B-Q8_0.gguf" "''${own[@]}" \
         --ro-bind "$1/models" "$state/models/diffusion_models/my" --die-with-parent \
         python3 -B ${./dashboard_server.py} "$1/images" sd-server --serve-html-path ${dashboard.webui}/index.html \
         --model-dir "$state/models" --lora-model-dir "$2" --dgl-dir "$1/dgl" --output-dir "$1/images" \
-        --weight-residency-ttl 300 --max-vram 20 # drops the previous model after switching
+        --weight-residency-ttl 300 --max-vram 20 --tensor-type-rules '^model\.=q8_0'
+      # 8-bit because fp8 files would unpack to 16-bit and be several times slower. --max-vram drops the previous model after switching
     '';
   };
 
@@ -145,7 +151,7 @@ let
       # The sandbox combines the vault's LoRAs with the shared ones in /tmp/loras.
       loras=${loraDir}
       if [ -d /tmp/loras/z-image/vault ]; then loras=/tmp/loras; fi
-      python3 -I ${./make_config.py} ${swapConfig} "$data" "$loras" > "$data/llama-swap.json"
+      python3 -I ${./make_config.py} ${swapConfig} "$data" "$loras" ${dashboard.recipes} ${img.qwen3-8b} > "$data/llama-swap.json"
       trap 'kill $(jobs -p) 2>/dev/null; wait' EXIT
 
       LOAD_TIMES="$data/load-times.jsonl" SWAP_URL="http://127.0.0.1:$swap" llama-swap -config "$data/llama-swap.json" -listen "127.0.0.1:$swap" > "$data/logs/llama-swap.log" 2>&1 &
@@ -258,7 +264,7 @@ let
         *) say "The vault is not mounted. Run vault-mount first."; exit 1 ;;
       esac
       umask 077
-      mkdir -p "$data"/{loras/{z-image,flux-klein,chroma,sensenova},models/{chat,z-image,flux-klein,chroma}}
+      mkdir -p "$data"/{loras/{z-image,flux-klein,flux-klein-9b,chroma,sensenova},models/{chat,z-image,flux-klein,flux-klein-9b,chroma}}
       exec 9> "$data/.lock"
       flock -n 9 || { say "Already running."; exit 1; }
       # Free the GPU if the normal instance has a model loaded.
