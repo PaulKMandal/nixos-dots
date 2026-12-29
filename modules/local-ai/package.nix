@@ -15,6 +15,7 @@
 }:
 let
   img = callPackage ../image-gen/models.nix { };
+  dashboard = callPackage ../image-gen/dashboard.nix { };
   # Abliterated copy of the Qwen3-4B text encoder that both image models use.
   qwen3-abl = fetchurl {
     url = "https://huggingface.co/BennyDaBall/Qwen3-4b-Z-Image-Turbo-AbliteratedV1/resolve/f3b6fc678771ca5a983c9dd4d5946f666c14c467/Z-Image-AbliteratedV1.Q8_0.gguf";
@@ -25,6 +26,7 @@ let
     root = ./.;
     fileset = lib.fileset.unions [ ./image_server.py ./sensenova_server.py ]; # shared chat code
   };
+  styles = ../image-gen/styles.json;
   sd = "${stable-diffusion-cpp-vulkan}/bin/sd-server --output-dir @DATA@/images --dgl-dir @DATA@/dgl --cfg-scale 1.0";
   chat = name: gb: {
     cmd = "${coreutils}/bin/env PORT=\${PORT} CTX=32768 ${bash}/bin/bash ${runModel} ${name}";
@@ -38,7 +40,7 @@ let
   };
   # name: also the prefix of saved files; ending in -edit makes it edit pictures.
   image = name: size: gb: args: {
-    cmd = "${coreutils}/bin/env PORT=\${PORT} U16_OUT=@DATA@/images ${pythonWithPillow}/bin/python3 -B ${imageServer}/image_server.py ${name} ${size} ${sd} ${args}";
+    cmd = "${coreutils}/bin/env PORT=\${PORT} U16_OUT=@DATA@/images STYLES=${styles} ${pythonWithPillow}/bin/python3 -B ${imageServer}/image_server.py ${name} ${size} ${sd} ${args}";
     ttl = 300;
     capacities.gpu_gb = gb;
   };
@@ -58,10 +60,30 @@ let
         --dev /dev --dev-bind /dev/kfd /dev/kfd --dev-bind /dev/dri /dev/dri --tmpfs /tmp \
         --bind "$1/sensenova-cache" /cache --bind "$1/images" /images \
         --ro-bind-try "$2/sensenova" /tmp/loras --ro-bind ${senseModels} /models --ro-bind ${senseRepo} /app --ro-bind ${./sensenova_server.py} /server.py \
-        --die-with-parent --clearenv --setenv PORT "$PORT" --setenv HOME /cache --setenv LANG C.UTF-8 --setenv TZ "$(tz)" \
+        --ro-bind ${styles} /tmp/styles.json \
+        --die-with-parent --clearenv --setenv STYLES /tmp/styles.json --setenv PORT "$PORT" --setenv HOME /cache --setenv LANG C.UTF-8 --setenv TZ "$(tz)" \
         --setenv PATH /usr/local/bin:/usr/bin:/bin --setenv LD_LIBRARY_PATH /opt/rocm/lib \
         --setenv PYTHONPATH /opt/SenseNova-U1/src --setenv HF_HUB_OFFLINE 1 --setenv PYTHONDONTWRITEBYTECODE 1 \
         --chdir /tmp python /server.py
+    '';
+  };
+
+  # The image web UI (../image-gen), reached through llama-swap at /upstream/image-dashboard/
+  # so that it shares the GPU limit below. Loads a model when a picture is made.
+  imageDashboard = writeShellApplication {
+    name = "image-dashboard";
+    runtimeInputs = [ bubblewrap coreutils stable-diffusion-cpp-vulkan ];
+    text = ''
+      # image-dashboard DATA LORAS (PORT comes from the environment)
+      state=$1/dashboard
+      mkdir -p "$state/models" "$1/models"
+      cd "$state"
+      # The vault's own models appear as my/... in the file lists.
+      exec bwrap --dev-bind / / --tmpfs "$state/models" ${dashboard.bindModels} \
+        --ro-bind "$1/models" "$state/models/diffusion_models/my" --die-with-parent \
+        sd-server --listen-ip 127.0.0.1 --listen-port "$PORT" --serve-html-path ${dashboard.webui}/index.html \
+        --model-dir "$state/models" --lora-model-dir "$2" --dgl-dir "$1/dgl" --output-dir "$1/images" \
+        --weight-residency-ttl 300 --max-vram 20 # drops the previous model after switching
     '';
   };
 
@@ -86,6 +108,13 @@ let
         aliases = [ "sensenova-chat-abl" "sensenova-draw" "sensenova-edit" "sensenova-ask" "sensenova-tutorial" ];
         capacities.gpu_gb = 42;
       };
+      image-dashboard = {
+        cmd = "${coreutils}/bin/env PORT=\${PORT} ${imageDashboard}/bin/image-dashboard @DATA@ @LORAS@";
+        checkEndpoint = "/sdcpp/v1/capabilities";
+        ttl = 300;
+        unlisted = true; # not a chat model
+        capacities.gpu_gb = 21;
+      };
     };
     # The GPU can address about 47 GB. A chat model and an image model fit
     # together; SenseNova needs the GPU to itself, so the others unload first.
@@ -109,13 +138,17 @@ let
       python3 -I ${./make_config.py} ${swapConfig} "$data" "$loras" > "$data/llama-swap.json"
       trap 'kill $(jobs -p) 2>/dev/null; wait' EXIT
 
-      llama-swap -config "$data/llama-swap.json" -listen "127.0.0.1:$swap" > "$data/logs/llama-swap.log" 2>&1 &
+      LOAD_TIMES="$data/load-times.jsonl" llama-swap -config "$data/llama-swap.json" -listen "127.0.0.1:$swap" > "$data/logs/llama-swap.log" 2>&1 &
 
       api=http://127.0.0.1:$swap/v1
       WEBUI_SECRET_KEY=$(cat "$data/secret")
       export WEBUI_SECRET_KEY DATA_DIR="$data/webui" STATIC_DIR="$data/static"
       export WEBUI_AUTH=False CORS_ALLOW_ORIGIN="http://127.0.0.1:$port"
       export OFFLINE_MODE=True HF_HUB_OFFLINE=1 DO_NOT_TRACK=true SCARF_NO_ANALYTICS=true ANONYMIZED_TELEMETRY=False ENABLE_OTEL=False
+      web=http://127.0.0.1:$swap
+      WEBUI_BANNERS=$(printf '[{"id":"links","type":"info","title":"","dismissible":false,"timestamp":0,"content":"%s"}]' \
+        "[Image dashboard]($web/upstream/image-dashboard/) (make, edit and restyle pictures) · [Model load times]($web/load-times)")
+      export WEBUI_BANNERS
       export ENABLE_COMMUNITY_SHARING=False ENABLE_OLLAMA_API=False
       export OPENAI_API_BASE_URL=$api OPENAI_API_KEY=local DEFAULT_MODELS=qwen36
       export RAG_EMBEDDING_ENGINE=openai BYPASS_EMBEDDING_AND_RETRIEVAL=True # attach files whole; no embedding model needed
@@ -212,7 +245,7 @@ let
       flock -n 9 || { say "Already running."; exit 1; }
       # Free the GPU if the normal instance has a model loaded.
       curl -fs -m 15 http://127.0.0.1:9292/unload > /dev/null || true
-      say "Starting, about 15 seconds. Close its window to stop."
+      say "Starting, about 15 seconds. It opens tabs for chat, images and load times. Close the window to stop."
       # The vault is an image file there; if that disk fills up, writes inside the vault fail.
       free=$(df --output=avail -BG "$HOME/Documents" | tail -1 | tr -dc 0-9)
       if [ "$free" -lt 20 ]; then say "/home has only $free GB free. Don't add models to the vault, or it could be damaged."; fi
@@ -224,7 +257,8 @@ let
         --ro-bind /dev/null /dev/kfd --die-with-parent -- \
         ${chromium}/bin/chromium --user-data-dir="$data/browser" --ozone-platform=wayland \
         --disable-gpu --no-first-run --no-default-browser-check --password-store=basic \
-        --app=http://127.0.0.1:8081 > "$data/logs/launch.log" 2>&1 || rc=$?
+        http://127.0.0.1:8081 http://127.0.0.1:9292/upstream/image-dashboard/ http://127.0.0.1:9292/load-times \
+        > "$data/logs/launch.log" 2>&1 || rc=$?
       sync -f "$data"
       if [ "$rc" != 0 ]; then say "Stopped with an error; see $data/logs."; exit "$rc"; fi
       say "Stopped. It is safe to run vault-unmount."

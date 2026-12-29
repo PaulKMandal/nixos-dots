@@ -9,7 +9,8 @@ Chat models, one loaded model behind all of them:
   sensenova-ask       answers a question about that image
   sensenova-tutorial  illustrated text (slow: about 0.4 s per token)
 Prompts may end with --size 768x512 and/or --seed 7. <lora:name:0.8> anywhere uses a
-LoRA for that message; --loras lists them.
+LoRA for that message; --loras lists them. --style anime anywhere picks a style for the
+picture; --styles lists them.
 Also: /v1/images/generations and /v1/images/edits.
 """
 import base64, email.parser, email.policy, io, json, os, queue, random, re, sys, threading, time, uuid
@@ -78,6 +79,10 @@ def asks_for_loras(text):
     return re.fullmatch(r"\s*(--|/)?loras?\s*", text)
 
 
+def asks_for_styles(text):
+    return re.fullmatch(r"\s*--styles\s*", text)
+
+
 def take_loras(prompt, known, folder):
     """Splits <lora:name:strength> tags off the prompt; known maps names to paths."""
     out = []
@@ -106,10 +111,44 @@ def installed_loras():
     return {p.stem: str(p) for p in found}  # the vault's wins
 
 
-def split_prompt(prompt):
+STYLE_TAG = r"(?:^|\s)--style(?:\s+(\"[^\"]*\"|[^\s-]\S*))?(?=\s|$)"
+STYLES = json.loads(Path(os.environ.get("STYLES") or Path(__file__).with_name("styles.json")).read_text())
+
+
+def style_help():
+    groups = {}
+    for s in STYLES:
+        groups.setdefault(s["group"], []).append(f"`{s['id']}`")
+    return ("End a prompt with, for example, `--style watercolor`. To restyle a picture, attach it.\n\n"
+            + "\n".join(f"- **{g}**: {', '.join(names)}" for g, names in groups.items()))
+
+
+def take_style(prompt):
+    """Splits --style NAME off the prompt."""
+    m = re.search(STYLE_TAG, prompt)
+    if not m:
+        return prompt, None
+    want = re.sub(r"[\s_]+", "-", (m[1] or "").strip('" ').lower())
+    hits = [s for s in STYLES if s["id"] == want] or [s for s in STYLES if want and want in s["id"]]
+    if len(hits) != 1:
+        raise ValueError(f"{'more than one' if hits else 'no'} style matches \"{want}\".\n\n{style_help()}\n")
+    return (prompt[: m.start()] + prompt[m.end():]).strip(), hits[0]
+
+
+def apply_style(prompt, style, editing):  # same wording as ../image-gen/webui/styles.ts
+    prompt = prompt.strip()
+    start = re.sub(r"[\s.,]+$", "", prompt)
+    if not editing:
+        return f"{start}. Style: {style['text']}" if prompt else ""
+    return (f"{start}. " if prompt else "") + f"Redraw the whole picture as {style['text']}. Keep the same subjects, poses and composition."
+
+
+def split_prompt(prompt, editing=False, loras=None, folder=None):
     """(prompt, size, seed, LoRAs)"""
-    prompt, loras = take_loras(prompt, installed_loras(), LORA_FOLDER)
-    return *options(prompt), loras
+    prompt, chosen = take_loras(prompt, installed_loras() if loras is None else loras, folder or LORA_FOLDER)
+    prompt, style = take_style(prompt)
+    prompt, size, seed = options(" " + prompt)
+    return apply_style(prompt, style, editing) if style else prompt, size, seed, chosen
 
 
 PICTURE = r"[a-z0-9.-]+-\d{8}-\d{6}-[0-9a-f]{6}"  # file name of a picture made here
@@ -219,7 +258,7 @@ def pictures(imgs):
 def chat(mode, messages):
     """Returns (text, [PIL images])."""
     text = last_text(messages)
-    prompt, size, seed, loras = split_prompt(text)
+    prompt, size, seed, loras = split_prompt(text, mode == "edit")
     if not prompt:
         raise ValueError("please type a prompt")
     imgs = [] if mode == "draw" else latest_images(messages)
@@ -281,7 +320,7 @@ class Handler(BaseHTTPRequestHandler):
                         fields[name] = data.decode()
                 if not files:
                     raise ValueError("no image given")
-                prompt, size, seed, loras = split_prompt(fields["prompt"])
+                prompt, size, seed, loras = split_prompt(fields["prompt"], True)
                 with LOCK:
                     U.use_loras(loras)
                     imgs = [U.edit(prompt, files, size or size_of(fields.get("size"), None), seed=seed)]
@@ -307,8 +346,11 @@ class Handler(BaseHTTPRequestHandler):
             return put({"content": canned})
         if asks_for_loras(last_text(messages)):
             return put({"content": lora_help(installed_loras(), LORA_FOLDER)})
+        if asks_for_styles(last_text(messages)):
+            return put({"content": style_help()})
         if mode.startswith("chat"):
-            if not converse(r, lambda t: put({"content": t}), stopped, mode == "chat-abl") or stopped():
+            wants_style = re.search(STYLE_TAG, last_text(messages))  # only makes sense for a picture
+            if not wants_style and not converse(r, lambda t: put({"content": t}), stopped, mode == "chat-abl") or stopped():
                 return
             mode = "edit" if latest_images(messages) else "draw"
             put({"reasoning_content": "Editing the picture...\n" if mode == "edit" else "Drawing the picture...\n"})

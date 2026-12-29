@@ -6,7 +6,8 @@
 Starts sd-server and draws whatever is asked in the chat. With an "-edit" NAME it
 edits the attached image, or the last one in the chat. A model called "...-remix"
 redraws that image instead: --strength 0.3 stays close to it, 0.9 is nearly new.
-LoRAs: <lora:name:0.8> anywhere in the prompt; --loras lists them. The Image
+LoRAs: <lora:name:0.8> anywhere in the prompt; --loras lists them. Styles: --style
+watercolor anywhere; --styles lists them. The Image
 button's /v1/images/* requests are passed straight through.
 """
 import base64, collections, ctypes, http.client, io, json, os, re, signal, socket, subprocess, sys, threading, time, urllib.error, urllib.request
@@ -27,9 +28,31 @@ def free_port():
 
 
 SD = free_port()
+READY = threading.Event()
 LOG = collections.deque(maxlen=500)  # sd-server only reports LoRAs that do not fit in its log
 FAMILY = os.path.basename(sys.argv[sys.argv.index("--lora-model-dir") + 1]) if "--lora-model-dir" in sys.argv else ""
 LORA_FOLDER = chat.lora_folder(FAMILY, os.path.isdir(f"/tmp/loras/{FAMILY}/vault"))
+
+
+def warm_up():
+    """sd-server loads its model with the first picture, so draw a tiny one before reporting ready."""
+    try:
+        while True:
+            try:
+                sd("/v1/models")
+                break
+            except OSError:
+                time.sleep(0.2)
+        job = "/sdcpp/v1/jobs/" + sd("/sdcpp/v1/img_gen", {"prompt": "a", "width": 64, "height": 64, "seed": 1,
+                                                           "sample_params": {"sample_steps": 1}})["id"]
+        while (s := sd(job))["status"] not in ("completed", "failed", "cancelled"):
+            time.sleep(0.1)
+        if s["status"] != "completed":
+            raise RuntimeError(s.get("error"))
+    except Exception as e:
+        print(f"could not load the model: {e}", flush=True)
+        os._exit(1)  # llama-swap then reports the failure at once
+    READY.set()
 
 
 def installed_loras():
@@ -74,7 +97,7 @@ def draw(prompt, refs, size, seed, note, stopped, loras=(), strength=None):
         "prompt": prompt, "width": width, "height": height, "seed": seed, "embed_image_metadata": False,
         "lora": [{"path": p, "multiplier": k} for p, k in loras], **pictures})["id"]
     last, cancelled = None, False
-    note(f"Drawing at {width}x{height}; the first image also loads the model")
+    note(f"Drawing at {width}x{height}")
     while True:
         s = sd(job)
         if s["status"] == "completed":
@@ -110,12 +133,13 @@ class Handler(chat.Handler):
         text = chat.last_text(messages)
         if chat.asks_for_loras(text):
             return put({"content": chat.lora_help(installed_loras(), LORA_FOLDER)})
+        if chat.asks_for_styles(text):
+            return put({"content": chat.style_help()})
         remix, edit = r.get("model", "").endswith("-remix"), NAME.endswith("-edit")
         strength = 0.6 if remix else None
         if remix and (m := re.search(r"\s--strength\s+([\d.]+)", text)):
             strength, text = min(1, max(0.05, float(m[1]))), text[: m.start()] + text[m.end():]
-        text, loras = chat.take_loras(text, installed_loras(), LORA_FOLDER)
-        prompt, size, seed = chat.options(text)
+        prompt, size, seed, loras = chat.split_prompt(text, edit and not remix, installed_loras(), LORA_FOLDER)
         if not prompt:
             raise ValueError("please type a prompt")
         refs = chat.latest_images(messages) if edit or remix else []
@@ -133,8 +157,8 @@ class Handler(chat.Handler):
             put({"content": f"*{name}*{problems}"})
 
     def do_GET(self):
-        if self.path == "/health":  # ready once sd-server answers; it has no /health itself
-            self.path = "/v1/models"
+        if self.path == "/health":
+            return self.reply({"status": "ok"} if READY.is_set() else {"status": "loading"}, 200 if READY.is_set() else 503)
         self.forward()
 
     def do_POST(self):
@@ -173,5 +197,6 @@ if __name__ == "__main__":
         os._exit(1)  # sd-server died; llama-swap starts a new pair
 
     threading.Thread(target=follow_log, daemon=True).start()
+    threading.Thread(target=warm_up, daemon=True).start()
     signal.signal(signal.SIGTERM, lambda *a: (child.terminate(), os._exit(0)))
     ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()

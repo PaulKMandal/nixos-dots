@@ -6,6 +6,9 @@
 | Network | yes (web search) | none |
 | Runs | background service, http://127.0.0.1:8081 | until its window is closed |
 
+The **image dashboard** (make, edit and restyle pictures) and **model load times** are linked
+in the notice at the top of the chat. `private-ai` also opens each in its own tab.
+
 `private-ai` needs the vault (`vault-mount`) and runs Open WebUI, the models and its own
 browser in a bubblewrap sandbox. The rest of the disk is read-only to it, `/tmp` is in
 memory, and Docker, D-Bus and the journal are hidden. Not covered: the clipboard,
@@ -32,8 +35,34 @@ screenshots, and swap (which is on the encrypted system disk).
 - llama-swap starts models on demand and unloads what does not fit; the GB figures are in
   `package.nix`.
   A line above the reply says when a model is loading, how long it took, or that it failed.
-  That is a patch (`llama-swap-status.patch`); if a llama-swap update breaks it, use the stock
+  These are patches (`llama-swap-*.patch`); if a llama-swap update breaks them, use the stock
   package in `package.nix` and turn `sendLoadingState` off.
+
+## Image dashboard
+
+This is the stable-diffusion.cpp web UI from `../image-gen`, run by llama-swap so that it shares
+the GPU limit. Pick a "Ready:" recipe under the model button. To edit a picture, use FLUX.2 klein
+and add it as a reference image. Pictures are not kept unless you download them; in `private-ai`
+downloads go to `~/Vault/private-ai/downloads`. Your own models in the vault are listed under `my/`.
+
+Opening it can unload an idle chat model, and it stops after 5 idle minutes; the page then starts it
+again when needed.
+
+## Styles
+
+- Dashboard: the **Style** button. Search, filter by kind (photo, painting, cartoon, ...), pick one.
+  With a reference picture it restyles that picture, and the prompt can be empty. "Your own"
+  saves a style in that browser, so in the vault for `private-ai`.
+- Chat: end a prompt with `--style watercolor`, for any image model or SenseNova chat. Attach a
+  picture and use `flux-klein` or SenseNova to restyle it. `--styles` lists them all.
+
+A style only adds words to the prompt. The list is `../image-gen/styles.json`.
+
+## Load times
+
+Every model load is timed and kept in `load-times.jsonl` in the data folder (in the vault for
+`private-ai`). The line above the reply shows the usual time, and `/load-times` on llama-swap's
+port shows average, fastest and slowest of the last 20 loads. The dashboard's own loads are not counted.
 
 ## LoRAs
 

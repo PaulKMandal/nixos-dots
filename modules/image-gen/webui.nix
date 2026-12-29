@@ -13,8 +13,16 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     hash = "sha256-9DJZtktueVu+mU31rgzz3kq2f6N6yJi2glSCeJQWE24=";
   };
 
+  # Adds the Style button. styles.json is shared with ../local-ai.
+  patches = [ ./webui/styles.patch ];
+  postPatch = ''
+    cp ${./styles.json} src/styles.json
+    cp ${./webui/styles.ts} src/lib/styles.ts
+    cp ${./webui/StylePicker.vue} src/components/StylePicker.vue
+  '';
+
   pnpmDeps = fetchPnpmDeps {
-    inherit (finalAttrs) pname version src;
+    inherit (finalAttrs) pname version src; # not patched, so its hash stays valid
     fetcherVersion = 3;
     hash = "sha256-w/qCY6x4AKyyz/w0VDOM1r2YUIsmsVpCTMxJzdL4rcU=";
   };
@@ -23,6 +31,7 @@ stdenvNoCC.mkDerivation (finalAttrs: {
 
   buildPhase = ''
     runHook preBuild
+    pnpm run type-check
     pnpm run build
     runHook postBuild
   '';

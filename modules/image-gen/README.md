@@ -37,6 +37,8 @@ Results go to `~/Pictures/generated`. Extra arguments are passed to `sd-cli`
   sibling has no public weights, so edits use FLUX.2 klein 4B. Both are Apache-2.0.
 - Chroma1 has no safety tuning. `chroma` (Flash) takes about 3.5 minutes at its default
   768x768; `chroma-hd` takes about 9 and uses a negative prompt.
+- The web UI has a Style button (`styles.json`, `webui/`). `ai-chat` and `private-ai` include the
+  same web UI, see `../local-ai`.
 - In the web UI pick one of the recipes that start with "Ready:". Each fills in its model
   files and settings. The web UI cannot preset a negative prompt, so type one for Chroma1 HD,
   for example the one in `home.nix`. The other recipes need their files picked by hand.

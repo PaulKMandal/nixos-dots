@@ -1,0 +1,67 @@
+diff --git a/src/App.vue b/src/App.vue
+index 5d03734..eef4aff 100644
+--- a/src/App.vue
++++ b/src/App.vue
+@@ -23,6 +23,7 @@ import { assignImageEntries, clearImageEntries, filesToImageEntries, removeImage
+ import { createStoredRef, normalizePollIntervalMs, normalizePreviewInterval } from "./lib/settings";
+ import { getNotificationPermission, isNotificationSupported, requestNotificationPermission, sendBrowserNotification } from "./lib/notifications";
+ import { useLoraSelection } from "./lib/lora-selection";
++import { applyStyle, currentStyle } from "./lib/styles";
+ import { useTheme } from "./lib/theme";
+ import { useMediaInput } from "./lib/media-input";
+ import { usePromptEnhancement } from "./lib/prompt-enhancement";
+@@ -672,6 +673,7 @@ async function generate(): Promise<void> {
+         const request = buildRequestBodyForMode(mode, {
+             ...form,
+             ...size,
++            ...(mode === "image" ? { prompt: applyStyle(form.prompt, currentStyle.value, Boolean(generationFeatures.value?.ref_images && form.ref_images.length)) } : {}),
+             ...(mode === "video" ? { video_frames: videoLength.frames, fps: videoLength.fps } : {}),
+             lora: loras.value.filter((item) => !loraInactiveReason(item)),
+             preview_mode: previewMode.value,
+diff --git a/src/components/PromptComposer.vue b/src/components/PromptComposer.vue
+index ef6ec69..d12d8c3 100644
+--- a/src/components/PromptComposer.vue
++++ b/src/components/PromptComposer.vue
+@@ -3,6 +3,8 @@ import { computed, nextTick, ref, shallowRef, watch } from "vue";
+ import ComposerPanel from "./ComposerPanel.vue";
+ import ChevronIcon from "./ChevronIcon.vue";
+ import ResolutionPicker from "./ResolutionPicker.vue";
++import StylePicker from "./StylePicker.vue";
++import { currentStyle } from "../lib/styles";
+ import { aspectLabel, dimensionError } from "../lib/resolution";
+ import { createStoredRef } from "../lib/settings";
+ import type { Dimensions, InputResolution } from "../lib/resolution";
+@@ -45,7 +47,7 @@ const negativeTextarea = ref<HTMLTextAreaElement | null>(null);
+ const negativeExpanded = createStoredRef<boolean>("sdcpp-webui-negative-prompt-expanded", false, (value: unknown) => value === true);
+ const negativeSummary = computed(() => props.form.negative_prompt.replace(/\s+/g, " ").trim());
+ const showNegativePrompt = computed(() => props.form.sample_params.guidance.txt_cfg !== 1);
+-const titles: Record<string, string> = { models: "Model", resolution: "Aspect Ratio & Resolution", output: "Output", lora: "LoRA", sample: "Sample & Guidance", advanced: "More settings" };
++const titles: Record<string, string> = { models: "Model", resolution: "Aspect Ratio & Resolution", output: "Output", lora: "LoRA", style: "Style", sample: "Sample & Guidance", advanced: "More settings" };
+ const sizeError = computed(() => dimensionError(props.size, props.limits, props.sizeMultiple));
+ const buttonLabel = computed(() => props.busy ? "Generating…" : "Generate");
+ const seedLabel = computed(() => props.form.seed < 0 ? "Random" : String(props.form.seed));
+@@ -119,7 +121,7 @@ defineExpose({
+ 
+ <template>
+     <section class="composer" aria-label="Generation prompt and settings">
+-        <ComposerPanel :anchor="panelAnchor" :centered="activePanel === 'models' || activePanel === 'lora'" :min-height="activePanel === 'lora' ? 420 : undefined" :open="Boolean(activePanel)" :title="titles[activePanel] || 'Settings'" @close="activePanel = ''">
++        <ComposerPanel :anchor="panelAnchor" :centered="['models', 'lora', 'style'].includes(activePanel)" :min-height="activePanel === 'lora' ? 420 : undefined" :open="Boolean(activePanel)" :title="titles[activePanel] || 'Settings'" @close="activePanel = ''">
+             <div v-show="activePanel === 'models'"><slot name="models" /></div>
+             <div v-show="activePanel === 'resolution'">
+                 <ResolutionPicker :width="size.width" :height="size.height" :mode="mode" :limits="limits" :size-multiple="sizeMultiple" :recommended="recommended"
+@@ -128,6 +130,7 @@ defineExpose({
+             </div>
+             <div v-show="activePanel === 'output'"><slot name="output" /></div>
+             <div v-show="activePanel === 'lora'"><slot name="lora" /></div>
++            <StylePicker v-if="activePanel === 'style'" />
+             <div v-show="activePanel === 'sample'"><slot name="sample" /></div>
+             <div v-show="activePanel === 'advanced'"><slot name="advanced" /></div>
+         </ComposerPanel>
+@@ -174,6 +177,7 @@ defineExpose({
+         <div class="composer-toolbar">
+             <div class="composer-toolbar__options">
+                 <button class="composer-chip composer-chip--model" type="button" :aria-expanded="activePanel === 'models'" aria-controls="composer-panel" @click="open('models', $event)"><span class="model-dot" :class="{ 'model-dot--ready': modelSelected }" aria-hidden="true"></span><span>{{ modelLabel }}</span><ChevronIcon class="composer-chevron" /></button>
++                <button v-if="mode === 'image'" class="composer-chip" type="button" :aria-expanded="activePanel === 'style'" aria-controls="composer-panel" @click="open('style', $event)">Style<span v-if="currentStyle"> · {{ currentStyle.name }}</span><ChevronIcon class="composer-chevron" /></button>
+                 <button v-if="hasLoras" class="composer-chip" type="button" :aria-expanded="activePanel === 'lora'" aria-controls="composer-panel" @click="open('lora', $event)">LoRA<span v-if="loraCount"> · {{ loraCount }}</span></button>
+                 <button class="composer-chip" type="button" aria-label="Aspect Ratio and Resolution" :aria-expanded="activePanel === 'resolution'" aria-controls="composer-panel" @click="open('resolution', $event)"><span class="toolbar-ratio" aria-hidden="true"></span>{{ aspectLabel(size, sizeMultiple) }} · {{ sizeError ? 'Custom size' : `${size.width} × ${size.height}` }} <ChevronIcon class="composer-chevron" /></button>
+                 <button class="composer-chip composer-chip--sample" type="button" :title="samplingTitle" :aria-label="`Sample & Guidance. ${samplingTitle}`" :aria-expanded="activePanel === 'sample'" aria-controls="composer-panel" @click="open('sample', $event)"><span class="composer-chip__summary">{{ samplingSummary }}</span><ChevronIcon class="composer-chevron" /></button>
