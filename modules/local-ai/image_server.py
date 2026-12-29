@@ -96,7 +96,7 @@ def draw(prompt, refs, size, seed, note, stopped, loras=(), strength=None):
     job = "/sdcpp/v1/jobs/" + sd("/sdcpp/v1/img_gen", {
         "prompt": prompt, "width": width, "height": height, "seed": seed, "embed_image_metadata": False,
         "lora": [{"path": p, "multiplier": k} for p, k in loras], **pictures})["id"]
-    last, cancelled = None, False
+    last, cancelled, start = None, False, time.time()
     note(f"Drawing at {width}x{height}")
     while True:
         s = sd(job)
@@ -115,10 +115,9 @@ def draw(prompt, refs, size, seed, note, stopped, loras=(), strength=None):
         p = s.get("progress") or {}
         text = STAGES.get(p.get("stage"))
         if p.get("stage") == "sampling" and p.get("total"):
-            text = f"Step {p['completed']} of {p['total']}"
-            if p["completed"] > 1:  # the stage clock starts when the first step ends
-                left = p["stage_elapsed_ms"] / 1000 / (p["completed"] - 1) * (p["total"] - p["completed"])
-                text += f", about {left:.0f} s left"
+            done = p["completed"]  # the stage clock starts when the first step ends
+            average = p["stage_elapsed_ms"] / 1000 / (done - 1) if done > 1 else None
+            text = chat.step_note(done, p["total"], time.time() - start, average)
         if text and text.split(",")[0] != last:
             last = text.split(",")[0]
             note(text)

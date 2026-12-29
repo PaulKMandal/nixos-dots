@@ -53,6 +53,10 @@ Opening it can unload an idle chat model. It stays up when idle, but frees its m
 minutes. Loading a large chat model can stop it, never while it is drawing; the page starts it again
 when needed.
 
+While drawing, the chat and the dashboard show the time so far and the average per step. The
+average leaves out the first step, which includes loading. The dashboard's Details button shows
+the times, model files, settings, the seed used, the prompt sent and the saved file.
+
 ## Saved pictures
 
 Every finished picture is saved by itself, from the chat, the Image button and the dashboard, even

@@ -255,7 +255,45 @@ def pictures(imgs):
     return {"images": [{"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(png(i)).decode()}} for i in imgs]}
 
 
-def chat(mode, messages):
+def duration(seconds):
+    seconds = round(seconds)
+    return f"{seconds} s" if seconds < 60 else f"{seconds // 60} min {seconds % 60} s"
+
+
+def step_note(done, total, elapsed, average):
+    """One progress line; average is None until two steps are done, as the first includes preparation."""
+    text = f"Step {done} of {total}, {duration(elapsed)} so far"
+    if average is not None:
+        text += f", {average:.1f} s per step"
+        if done < total:
+            text += f", about {duration(average * (total - done))} left"
+    return text
+
+
+def time_steps(note):
+    """Report every drawing step of the model to note()."""
+    import torch
+
+    total, start = U._sampling(None)["num_steps"], time.time()
+    done, first = 0, 0.0
+    U.model.__dict__.pop("unpatchify", None)
+    step = U.model.unpatchify  # called once at the end of each step
+
+    def timed(*a, **k):
+        nonlocal done, first
+        out = step(*a, **k)
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()  # the GPU works behind Python, so wait for it
+        now, done = time.time(), done % total + 1  # starts again for the next picture
+        if done == 1:
+            first = now
+        note(step_note(done, total, now - start, (now - first) / (done - 1) if done > 1 else None))
+        return out
+
+    U.model.__dict__["unpatchify"] = timed
+
+
+def chat(mode, messages, note=lambda t: None):
     """Returns (text, [PIL images])."""
     text = last_text(messages)
     prompt, size, seed, loras = split_prompt(text, mode == "edit")
@@ -266,6 +304,7 @@ def chat(mode, messages):
         raise ValueError("attach an image first")
     with LOCK:
         U.use_loras(loras)
+        time_steps(note)
         if mode == "draw":
             return "", [U.t2i(prompt, size or (1024, 1024), seed=seed)[0]]
         if mode == "edit":
@@ -354,7 +393,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             mode = "edit" if latest_images(messages) else "draw"
             put({"reasoning_content": "Editing the picture...\n" if mode == "edit" else "Drawing the picture...\n"})
-        text, imgs = chat(mode, messages)
+        text, imgs = chat(mode, messages, lambda t: put({"reasoning_content": t}))
         names = [save(i) for i in imgs]
         caption = "  \n".join(f"*{n}*" for n in names)  # also lets a follow-up edit find the image
         if imgs:
@@ -401,7 +440,7 @@ class Handler(BaseHTTPRequestHandler):
         def status(text, done=False):  # Open WebUI shows this above the reply; it is not part of the chat
             write({"choices": [], "event": {"type": "status", "data": {"description": text.strip(), "done": done}}})
 
-        start, progress = time.time(), False
+        start, progress, average = time.time(), False, ""
         try:
             send({"role": "assistant", "content": ""})
             while True:
@@ -416,10 +455,12 @@ class Handler(BaseHTTPRequestHandler):
                 if text := piece.pop("reasoning_content", None):
                     status(text)
                     progress = True
+                    if m := re.search(r", [\d.]+ s per step", text):
+                        average = m[0]
                 if piece:
                     send(piece)
             if progress:
-                status(f"Took {time.time() - start:.0f} s", True)
+                status(f"Took {duration(time.time() - start)}{average}", True)
             send({}, "stop")
             self.wfile.write(b"data: [DONE]\n\n")
         except OSError:

@@ -13,12 +13,14 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     hash = "sha256-9DJZtktueVu+mU31rgzz3kq2f6N6yJi2glSCeJQWE24=";
   };
 
-  # Adds the Style button, and says where a picture was saved. styles.json is shared with ../local-ai.
+  # Adds the Style button, step times and fuller details, and says where a picture was saved. styles.json is shared with ../local-ai.
   patches = [ ./webui/webui.patch ];
   postPatch = ''
     cp ${./styles.json} src/styles.json
     cp ${./webui/styles.ts} src/lib/styles.ts
     cp ${./webui/StylePicker.vue} src/components/StylePicker.vue
+    cp ${./webui/timing.ts} src/lib/timing.ts
+    cp ${./webui/JobDetails.vue} src/components/JobDetails.vue
   '';
 
   pnpmDeps = fetchPnpmDeps {

@@ -1,8 +1,8 @@
 diff --git a/src/App.vue b/src/App.vue
-index 5d03734..8132a07 100644
+index 5d03734..67d8839 100644
 --- a/src/App.vue
 +++ b/src/App.vue
-@@ -16,13 +16,14 @@ import StatusChip from "./components/StatusChip.vue";
+@@ -16,13 +16,16 @@ import StatusChip from "./components/StatusChip.vue";
  import GenerationProgress from "./components/GenerationProgress.vue";
  import ImageCompare from "./components/ImageCompare.vue";
  import DglWorkspace from "./components/DglWorkspace.vue";
@@ -15,18 +15,28 @@ index 5d03734..8132a07 100644
  import { getNotificationPermission, isNotificationSupported, requestNotificationPermission, sendBrowserNotification } from "./lib/notifications";
  import { useLoraSelection } from "./lib/lora-selection";
 +import { applyStyle, currentStyle } from "./lib/styles";
++import { useJobTiming } from "./lib/timing";
++import JobDetails, { type Submitted } from "./components/JobDetails.vue";
  import { useTheme } from "./lib/theme";
  import { useMediaInput } from "./lib/media-input";
  import { usePromptEnhancement } from "./lib/prompt-enhancement";
-@@ -103,6 +104,7 @@ const comparisonIndex = ref<number | null>(0);
+@@ -98,11 +101,15 @@ const modelSelection = ref<Record<string, string>>({});
+ const modelSelectionComplete = ref(false);
+ const defaultModelConfigured = computed(() => Boolean(capabilities.value?.model?.name));
+ const currentJob = ref<Job | null>(null);
++const jobTiming = useJobTiming(currentJob);
++const submittedJob = ref<Submitted | null>(null);
+ const selectedOutputIndex = ref(0);
+ const comparisonIndex = ref<number | null>(0);
  const submittedComparison = ref<{ jobId: string; initialImage: string | null; referenceImages: string[] } | null>(null);
  const submittedAspectRatio = ref<number | null>(null);
  const statusMessage = ref("");
 +const savedFiles = ref("");
++const savedFolder = ref("");
  const statusTone = ref("");
  const cancelling = ref(false);
  let pollVersion = 0;
-@@ -629,6 +631,14 @@ async function pollJob(id: string): Promise<void> {
+@@ -629,6 +636,15 @@ async function pollJob(id: string): Promise<void> {
          if (currentStatus.value === "completed") {
              setMessage(currentJob.value?.kind === "vid_gen" ? "Video generation completed." : "Image generation completed.", "success");
              notifyJobFinished("completed", currentJob.value?.kind || null);
@@ -35,13 +45,14 @@ index 5d03734..8132a07 100644
 +                if (saved.error) setMessage(`NOT saved (${saved.error}). Use Download to keep it.`, "error");
 +                else {
 +                    savedFiles.value = saved.files.join(", ");
++                    savedFolder.value = saved.folder;
 +                    setMessage(`Saved in ${saved.folder}`, "saved");
 +                }
 +            }
              return;
          }
          if (currentStatus.value === "cancelled") {
-@@ -672,6 +682,7 @@ async function generate(): Promise<void> {
+@@ -672,6 +688,7 @@ async function generate(): Promise<void> {
          const request = buildRequestBodyForMode(mode, {
              ...form,
              ...size,
@@ -49,7 +60,34 @@ index 5d03734..8132a07 100644
              ...(mode === "video" ? { video_frames: videoLength.frames, fps: videoLength.fps } : {}),
              lora: loras.value.filter((item) => !loraInactiveReason(item)),
              preview_mode: previewMode.value,
-@@ -745,7 +756,14 @@ function removeLora(index: number): void {
+@@ -683,6 +700,18 @@ async function generate(): Promise<void> {
+         } else if (presetSigmaSteps.value) {
+             request.sample_params.custom_sigmas = [];
+         }
++        // Choose the random seed here, so that Details can show it.
++        if (request.seed < 0) request.seed = Math.floor(Math.random() * 2 ** 31);
++        const noted = {
++            recipe: selectedRecipe.value?.name || modelName.value,
++            files: { ...modelSelection.value },
++            style: mode === "image" ? currentStyle.value?.name || "" : "",
++            inputs: [request.init_image && "init image", form.mask_image && request.init_image && "mask",
++                request.ref_images?.length && `${request.ref_images.length} reference image${request.ref_images.length > 1 ? "s" : ""}`].filter(Boolean).join(", "),
++            // Without the pictures themselves, which are large.
++            request: { ...request, init_image: Boolean(request.init_image), mask_image: undefined, ref_images: undefined, control_image: undefined, ip_adapter_image: undefined },
++        };
++        savedFiles.value = "";
+         await ensureNotificationPermission();
+         clearMessage();
+         startElapsedTimer();
+@@ -699,6 +728,7 @@ async function generate(): Promise<void> {
+         } : null;
+         const ratio = Number(request.width) / Number(request.height);
+         submittedAspectRatio.value = Number.isFinite(ratio) && ratio > 0 ? ratio : 1;
++        submittedJob.value = { jobId: job.id, ...noted };
+         currentJob.value = job;
+         await pollJob(currentJob.value.id);
+     } catch (error) {
+@@ -745,7 +775,14 @@ function removeLora(index: number): void {
  
  async function assignImages(target: ImageTarget, files: FileList): Promise<void> {
      const readDimensions = generationMode.value === "image" && (target === "init_image" || target === "ref_images");
@@ -65,7 +103,7 @@ index 5d03734..8132a07 100644
      if (!images.length) {
          return;
      }
-@@ -766,7 +784,14 @@ function removeCollectionImage(target: "ref_images" | "control_frames", index: n
+@@ -766,7 +803,14 @@ function removeCollectionImage(target: "ref_images" | "control_frames", index: n
  
  async function replaceCollectionImage(target: "ref_images" | "control_frames", image: ImageEntry, files: FileList): Promise<void> {
      if (!files.length) return;
@@ -81,7 +119,7 @@ index 5d03734..8132a07 100644
      const index = form[target].indexOf(image);
      if (replacement && index >= 0) form[target].splice(index, 1, replacement);
  }
-@@ -1067,7 +1092,7 @@ onBeforeUnmount(() => {
+@@ -1067,7 +1111,7 @@ onBeforeUnmount(() => {
                      </div>
  
                      <div class="canvas-overlays">
@@ -90,14 +128,75 @@ index 5d03734..8132a07 100644
                          <div v-else-if="currentJob?.error?.message" class="status-message status-message--error stage-message" role="alert">{{ currentJob.error.message }}</div>
  
                          <div v-if="currentImages.length > 1" class="thumb-row">
-@@ -1082,6 +1107,7 @@ onBeforeUnmount(() => {
-                     <GenerationProgress v-if="currentJob" :job="currentJob" :now="nowMilliseconds">
+@@ -1079,9 +1123,10 @@ onBeforeUnmount(() => {
+                 </div>
+ 
+                 <div class="stage-footer">
+-                    <GenerationProgress v-if="currentJob" :job="currentJob" :now="nowMilliseconds">
++                    <GenerationProgress v-if="currentJob" :job="currentJob" :now="nowMilliseconds" :per-step="jobTiming.perStep">
                          <template #actions>
                              <div class="stage-actions">
 +                                <span v-if="statusTone === 'saved'" class="hint" role="status" :title="savedFiles">{{ statusMessage }}</span>
                                  <select v-if="comparisonInputs && comparisonInputs.referenceImages.length > 1" v-model="comparisonIndex"
                                      class="btn-ghost stage-compare-select" aria-label="Comparison reference image">
                                      <option :value="null">Result</option>
+@@ -1340,32 +1385,7 @@ onBeforeUnmount(() => {
+                 <form method="dialog"><button class="btn-ghost" autofocus>Close</button></form>
+             </div>
+             <div v-if="currentJob" class="generation-details__body">
+-                <div class="metrics output-metrics">
+-                    <div class="metric">
+-                        <div class="metric__label">Status</div>
+-                        <div class="metric__value">{{ currentStatus }}</div>
+-                    </div>
+-                    <div class="metric">
+-                        <div class="metric__label">Queue</div>
+-                        <div class="metric__value">{{ currentJob?.queue_position ?? 0 }}</div>
+-                    </div>
+-                    <div class="metric">
+-                        <div class="metric__label">Created</div>
+-                        <div class="metric__value mono">{{ formatUnixTime(currentJob?.created) }}</div>
+-                    </div>
+-                    <div class="metric">
+-                        <div class="metric__label">Elapsed</div>
+-                        <div class="metric__value">{{ formatElapsed(currentJob) }}</div>
+-                    </div>
+-                    <div v-if="currentJobKind === 'vid_gen'" class="metric">
+-                        <div class="metric__label">FPS</div>
+-                        <div class="metric__value">{{ videoFps || "-" }}</div>
+-                    </div>
+-                    <div v-if="currentJobKind === 'vid_gen'" class="metric">
+-                        <div class="metric__label">Frames</div>
+-                        <div class="metric__value">{{ videoFrameCount || "-" }}</div>
+-                    </div>
+-                </div>
++                <JobDetails :job="currentJob" :now="nowMilliseconds" :status="currentStatus" :timing="jobTiming" :submitted="submittedJob" :saved="savedFiles" :folder="savedFolder" />
+                 <p v-if="currentJobKind === 'vid_gen' && currentJob.result?.output_format === 'avi'" class="hint">Browser playback for AVI depends on codec support. Download the file if the preview cannot play.</p>
+                 <p v-if="statusMessage" class="hint">{{ statusMessage }}</p>
+             </div>
+diff --git a/src/components/GenerationProgress.vue b/src/components/GenerationProgress.vue
+index 35f3cd8..da6eae2 100644
+--- a/src/components/GenerationProgress.vue
++++ b/src/components/GenerationProgress.vue
+@@ -2,7 +2,7 @@
+ import { computed, ref, watch } from "vue";
+ import type { ProgressJob } from "../lib/types";
+ 
+-const props = defineProps<{ job: ProgressJob; now?: number; showFinishedProgress?: boolean }>();
++const props = defineProps<{ job: ProgressJob; now?: number; showFinishedProgress?: boolean; perStep?: number | null }>();
+ const clock = ref(Date.now());
+ const now = computed(() => props.now ?? clock.value);
+ const receivedAt = ref(Date.now());
+@@ -98,7 +98,8 @@ const description = computed(() => [label.value, detail.value, pass.value ? `Pas
+                     <span :title="`${pass ? `Pass ${pass} · ` : ''}${completed} / ${total} ${unit}`">{{ completed }}/{{ total }}</span>
+                     <span class="generation-progress__percent">{{ percent }}%</span>
+                 </template>
+-                <span title="Total generation time">{{ elapsed }}</span>
++                <span title="Total generation time, including loading the model">{{ elapsed }} elapsed</span>
++                <span v-if="perStep != null" title="Average time per step, without the first one, which includes loading">{{ perStep.toFixed(1) }} s/step</span>
+             </div>
+             <slot name="actions" />
+         </div>
 diff --git a/src/components/PromptComposer.vue b/src/components/PromptComposer.vue
 index ef6ec69..d12d8c3 100644
 --- a/src/components/PromptComposer.vue
