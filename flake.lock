@@ -69,11 +69,11 @@
         "nixpkgs-next": "nixpkgs-next"
       },
       "locked": {
-        "lastModified": 1798616372,
-        "narHash": "sha256-h03zX2Pyz/qNgPAPQaE3mFMwG+srFinK2SomyA36ehE=",
+        "lastModified": 1798616504,
+        "narHash": "sha256-besrVOJAcjuHdx7mRqfNkU6qlfkBY2wGFxkAAnTviXw=",
         "ref": "refs/heads/main",
-        "rev": "4f315fffa065dc564b0c729462cd9fdeb2830fea",
-        "revCount": 50,
+        "rev": "c9ab6b410b605517afd3fcd1cb1cf456f02e00d0",
+        "revCount": 51,
         "type": "git",
         "url": "file:///home/nix/Documents/Research/Qwen4"
       },
