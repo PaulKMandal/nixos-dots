@@ -111,6 +111,7 @@ def like_what(kind, path):
     return ("flux-klein-9b", "00-flux-klein-9b-edit", slow) if is_klein_9b(path) else ("flux-klein", "06-flux-klein-4b-edit", slow)
 
 
+own_editors = []  # the user's fast klein 9B models, for image-agent
 for kind in ("z-image", "flux-klein", "flux-klein-9b", "qwen-image-2.1", "qwen-image-edit", "chroma"):
     for path in files(kind, ".gguf", ".safetensors"):
         model, recipe, base_steps = like_what(kind, path)
@@ -137,6 +138,12 @@ for kind in ("z-image", "flux-klein", "flux-klein-9b", "qwen-image-2.1", "qwen-i
                     "capacities": {"gpu_gb": min(limit, gb)}}
 
         add(path, entry)
+        if recipe == "00-flux-klein-9b-edit" and not base_steps:
+            own_editors.append(next(reversed(models)))
+
+# image-agent starts with the first editor and changes to "second" when that fails twice.
+(Path(data) / "agent.json").write_text(json.dumps({
+    "draw": "z-image-abl", "second": "qwen-omni", "editors": [*(own_editors or ["flux-klein-9b"]), "qwen-omni", "qwen-2511-custom"]}))
 
 names.add(list(keys.values()))
 with names.change() as t:

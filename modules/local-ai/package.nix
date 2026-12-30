@@ -32,7 +32,7 @@ let
   comfyui = callPackage ./comfyui { inherit senseRoot; models = dashboard.webuiModels; };
   servers = lib.fileset.toSource {
     root = ./.;
-    fileset = lib.fileset.unions [ ./image_server.py ./sensenova_server.py ./dashboard_server.py ./make_config.py ./names.py ];
+    fileset = lib.fileset.unions [ ./image_server.py ./image_agent.py ./chat_settings.py ./sensenova_server.py ./dashboard_server.py ./make_config.py ./names.py ];
   };
   styles = ../image-gen/styles.json;
   sd = "${stable-diffusion-cpp-vulkan}/bin/sd-server --output-dir @DATA@/images --dgl-dir @DATA@/dgl --cfg-scale 1.0";
@@ -116,13 +116,19 @@ let
     includeAliasesInList = true;
     sendLoadingState = true; # shown as a status line, see llama-swap.nix
     models = lib.mapAttrs chat chatModels // {
-      # For Enhance in the dashboard: the text encoder of qwen-edit-abl is a whole chat model that
-      # sees pictures and does not refuse. Fits next to the dashboard.
+      # For Enhance in the dashboard and for image-agent: gemma4-abl with a small context, so that it
+      # fits next to an image model, and with more tokens per picture, so that it sees more.
       prompt-writer = {
-        cmd = "${coreutils}/bin/env PORT=\${PORT} CTX=8192 MMPROJ=${img.qwen3-vl-abl-eyes} ${bash}/bin/bash ${runModel} ${img.qwen3-vl-abl}";
+        cmd = "${coreutils}/bin/env PORT=\${PORT} CTX=16384 ${bash}/bin/bash ${runModel} gemma4-abl -np 1 --image-min-tokens 1120 --image-max-tokens 1120";
         ttl = 600;
         unlisted = true;
-        capacities.gpu_gb = 15;
+        capacities.gpu_gb = 22;
+      };
+      # Makes and edits pictures with the models below and checks the results. Uses no GPU itself.
+      image-agent = {
+        cmd = "${coreutils}/bin/env PORT=\${PORT} U16_OUT=@DATA@/images STYLES=${styles} ENHANCE=${../image-gen/webui/enhance.json} ${pythonWithPillow}/bin/python3 -B ${servers}/image_agent.py @DATA@/agent.json";
+        ttl = 0;
+        capacities.gpu_gb = 0;
       };
       z-image = image "z-image" "1024x1024" 14 "--llm ${img.qwen3} ${zImage}";
       z-image-abl = image "z-image-abl" "1024x1024" 14 "--llm ${qwen3-abl} ${zImage}";
@@ -200,6 +206,7 @@ let
       export WEBUI_SECRET_KEY DATA_DIR="$data/webui" STATIC_DIR="$data/static"
       export WEBUI_AUTH=False CORS_ALLOW_ORIGIN="http://127.0.0.1:$port"
       export OFFLINE_MODE=True HF_HUB_OFFLINE=1 DO_NOT_TRACK=true SCARF_NO_ANALYTICS=true ANONYMIZED_TELEMETRY=False ENABLE_OTEL=False
+      export ENABLE_CHAT_RESPONSE_BASE64_IMAGE_URL_CONVERSION=True # image-agent puts pictures between its words
       web=http://127.0.0.1:$swap
       WEBUI_BANNERS=$(printf '[{"id":"links","type":"info","title":"","dismissible":false,"timestamp":0,"content":"%s"}]' \
         "[Image dashboard]($web/upstream/image-dashboard/) (make, edit and restyle pictures) · [ComfyUI]($web/comfyui/) · [Model load times]($web/load-times) · [Model names]($web/names) · [Unload models]($web/unload)")
@@ -211,6 +218,7 @@ let
       export IMAGE_SIZE=1024x1024 IMAGES_OPENAI_API_BASE_URL=$api IMAGES_OPENAI_API_KEY=local
       export ENABLE_IMAGE_EDIT=True IMAGE_EDIT_ENGINE=openai IMAGE_EDIT_MODEL=qwen-2511-abl
       export IMAGES_EDIT_OPENAI_API_BASE_URL=$api IMAGES_EDIT_OPENAI_API_KEY=local
+      python3 -I ${servers}/chat_settings.py "$data/webui/webui.db" "$data/webui/last-defaults.json" || echo "local-ai: could not update the chat's settings" >&2
       ui="" need=2
       if [ $# -gt 0 ]; then
         PYTHONPATH=${leftOut} open-webui serve --host 127.0.0.1 --port "$port" > "$data/logs/open-webui.log" 2>&1 &
@@ -250,7 +258,8 @@ let
     text = ''
       systemctl --user start ai-chat
       for _ in $(seq 90); do curl -fs http://127.0.0.1:8081/health > /dev/null && break; sleep 1; done
-      exec xdg-open http://127.0.0.1:8081
+      # The same tabs as private-ai, the chat last so that it is in front.
+      for page in 9292/load-times 9292/upstream/image-dashboard/ 8081; do xdg-open "http://127.0.0.1:$page"; sleep 0.5; done
     '';
   };
 

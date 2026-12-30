@@ -7,7 +7,7 @@
 | Runs | background service, http://127.0.0.1:8081 | until its window is closed |
 
 The **image dashboard** (make, edit and restyle pictures) and **model load times** are linked
-in the notice at the top of the chat. `private-ai` also opens each in its own tab.
+in the notice at the top of the chat. Both also open chat, images and load times in tabs of their own.
 
 `private-ai` opens its window at once: the image dashboard works after a second or two and the chat
 after about 6 (longer for the first start after a reboot). To get there it leaves out the libraries for Open WebUI's built-in document
@@ -106,6 +106,13 @@ crash, a power cut), it draws the picture again by itself, with the same seed, f
 result is saved, the request and the picture after each step are in `images/unfinished/`. Cancelled
 and failed jobs leave their step pictures there; delete them when you like.
 
+## How was this picture made?
+
+**Picture settings** at the top of the dashboard: open or drop a saved PNG to see its prompt, seed, steps, sampler,
+size, model files and LoRAs, and to copy them. **Use these settings** puts them into the form and picks the
+model. The original of an edit is not in the file: add it again as the reference picture. Pictures from
+the chat and copies exported without metadata have no settings inside.
+
 ## Saved pictures
 
 Every finished picture is saved by itself, from the chat, the Image button and the dashboard, even
@@ -126,14 +133,32 @@ Nothing there is ever deleted automatically. A drawing is lost only if it is sto
 
 **Enhance** in the dashboard rewrites a short prompt into a full one. It sees the reference picture,
 so "make them hug" becomes an instruction that names each person and where their arms go. "Restore
-original" undoes it. Settings, Prompt Enhancement: choose the model (the small `prompt-writer` or any
-of the chat models that see pictures) and the rules. "Automatic" has one set of rules for edits and one for new
+original" undoes it. Settings, Prompt Enhancement: choose the model (`prompt-writer`, which is
+`gemma4-abl` with a small context, or any of the chat models that see pictures) and the rules. "Automatic" has one set of rules for edits and one for new
 pictures, in `../image-gen/webui/enhance.json`; edit them there, or save your own as a preset.
 
 With the automatic rules and a picture, the model fills in a form (who is in the picture, their
 outfits, the change, what stays) and the dashboard writes the prompt from it. For a new pose it keeps
 your own words and adds everybody's outfit: in tests with a klein 9B fine-tune that stopped outfits from being
 mixed up, while another seed, 8 steps or 16-bit weights did not.
+
+If people touch each other, it says who holds whom and where. For a new pose with contact it describes
+each person completely: which hands let go, how the body is placed, where both arms and legs go and where
+the face is. With the klein 9B fine-tune the short wish alone gave a lift extra hands and missing legs in every
+try; described like this, limbs were right in most, though fingers were often wrong. Still unreliable:
+a piggyback ride when the one who carries stood behind before (two bodies become one).
+
+## Image agent
+
+Choose `image-agent` in the chat, attach a picture and say what to change; without a picture it draws one.
+It writes the instruction as Enhance does, edits, compares people, clothes and pose with the original, and tries
+again if something looks wrong, up to three times. It shows every try and names the best. In ten test edits the retry
+helped in four of five cases and made one worse, and it missed two extra people in a group. It can't judge arms, hands
+and fingers: check those yourself.
+
+- `use try 1` and a change: go on from that picture instead of the last one.
+- `--tries 1` to `5`, `--editor NAME`; also `--style`, `--seed`, `--size` and `<lora:name:0.8>`.
+- It starts with your own fast klein 9B model if there is one and takes `qwen-omni` for the third try.
 
 ## Editing only a part
 

@@ -224,6 +224,8 @@ class Handler(BaseHTTPRequestHandler):
                 entry["done"].wait()
             return self.send(200 if entry else 404, "application/json",
                              json.dumps({k: v for k, v in (entry or {}).items() if k != "done"}).encode())
+        if self.path == "/shown-names":  # file names read from a picture, as the page may show them
+            return self.send(200, "application/json", translate(body))
         if self.path == "/latest-job":
             READY.wait(30)
             running = [j for j, e in list(SAVED.items()) if not e["done"].is_set()]

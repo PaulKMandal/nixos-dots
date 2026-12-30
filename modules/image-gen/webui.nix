@@ -21,6 +21,8 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     cp ${./webui/StylePicker.vue} src/components/StylePicker.vue
     cp ${./webui/timing.ts} src/lib/timing.ts
     cp ${./webui/server-state.ts} src/lib/server-state.ts
+    cp ${./webui/picture-settings.ts} src/lib/picture-settings.ts
+    cp ${./webui/PictureSettings.vue} src/components/PictureSettings.vue
     cp ${./webui/clean.ts} src/lib/clean.ts
     cp ${./webui/enhance.json} src/enhance.json
     cp ${./webui/MaskEditor.vue} src/components/MaskEditor.vue
