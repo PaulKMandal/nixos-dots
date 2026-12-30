@@ -14,6 +14,11 @@
       nixpkgs-claude.url = "github:NixOS/nixpkgs/nixos-unstable";
       # anki 26.11 on newer unstable fails to build; pin the last rev that worked.
       nixpkgs-anki.url = "github:NixOS/nixpkgs/c555305170f8bdcc9d420912c04cdf3d6d61d08c";
+      # AI chat, image dashboard and agent. Private repo, read from its folder on this
+      # computer because root has no GitHub key during a rebuild. After a commit there:
+      # nix flake update local-private-ai
+      local-private-ai.url = "git+file:///home/nix/Documents/Research/Qwen4";
+      local-private-ai.inputs.nixpkgs-ai.follows = "nixpkgs-claude";
    };
 
    outputs = { self, nixpkgs, home-manager, nur, sops-nix, ...}@inputs:
@@ -42,12 +47,6 @@
                      # from one input so their versions always match.
                      inherit (inputs.nixpkgs-claude.legacyPackages.${prev.stdenv.hostPlatform.system})
                        opencode opencode-desktop;
-                     # 26.05 has a much older build.
-                     inherit (inputs.nixpkgs-claude.legacyPackages.${prev.stdenv.hostPlatform.system})
-                       stable-diffusion-cpp-vulkan;
-                     # modules/local-ai needs the capacity router, which 26.05's lacks.
-                     inherit (inputs.nixpkgs-claude.legacyPackages.${prev.stdenv.hostPlatform.system})
-                       llama-swap;
                      # anki on nixos-26.05 fails to build (uv tries to reach the
                      # network) and Hydra has no cached build; unstable's is cached.
                      anki = inputs.nixpkgs-anki.legacyPackages.${prev.stdenv.hostPlatform.system}.anki;
@@ -56,13 +55,14 @@
                })
 
 	       ./configuration.nix
+	       inputs.local-private-ai.nixosModules.default
 	       sops-nix.nixosModules.sops
 	       home-manager.nixosModules.home-manager
 	       {
 	          home-manager.useGlobalPkgs = true;
 		  home-manager.useUserPackages = true;
 		  home-manager.backupCommand = "mv -f $1 $1.bak.$(date +%Y%m%d-%H%M%S)";
-		  home-manager.users.nix = import ./home.nix;
+		  home-manager.users.nix.imports = [ ./home.nix inputs.local-private-ai.homeModules.default ];
 	       }
             ];
 	};
