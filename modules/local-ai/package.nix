@@ -4,7 +4,7 @@
 #             only writable place on disk is ~/Vault/private-ai
 { lib, callPackage, fetchurl, writeShellApplication, writeText, runCommand, open-webui
 , stable-diffusion-cpp-vulkan, chromium, bubblewrap, util-linux, coreutils, curl
-, procps, bash, xdg-utils, libnotify, python3, diffutils
+, procps, bash, xdg-utils, gtk3, libnotify, python3, diffutils
 , runModel ? "/home/nix/Documents/Research/Qwen4/run-model.sh"
   # Unpacked sensenova-u16:rocm container, its kernel cache, weights, and u16.py.
 , senseRoot ? "/var/tmp/qwen4/sensenova"
@@ -254,12 +254,14 @@ let
   };
   ai-chat = writeShellApplication {
     name = "ai-chat";
-    runtimeInputs = [ curl xdg-utils ];
+    runtimeInputs = [ curl xdg-utils gtk3 ];
     text = ''
       systemctl --user start ai-chat
       for _ in $(seq 90); do curl -fs http://127.0.0.1:8081/health > /dev/null && break; sleep 1; done
-      # The same tabs as private-ai, the chat last so that it is in front.
-      for page in 9292/load-times 9292/upstream/image-dashboard/ 8081; do xdg-open "http://127.0.0.1:$page"; sleep 0.5; done
+      # All tabs in one call, so that the browser opens them together in one window; xdg-open takes only one.
+      pages=(http://127.0.0.1:8081/ http://127.0.0.1:9292/upstream/image-dashboard/ http://127.0.0.1:9292/load-times)
+      browser=$(xdg-settings get default-web-browser || true)
+      if [ -z "$browser" ] || ! gtk-launch "$browser" "''${pages[@]}"; then xdg-open "''${pages[0]}"; fi
     '';
   };
 
